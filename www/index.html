@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0c0610">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: wss:">
+<title>RIT</title>
+<style>
+:root{
+  --bg:#0c0610;--panel:#1a0b1c;--panel2:#230d26;--line:#ff2fa8;--line2:#ff5fc1;--pink:#ff3db4;--hot:#ff1493;
+  --text:#ffe6f6;--dim:#c58db5;--green:#39ff9f;--green2:#00e08a;--red:#ff4d6d;--amber:#ffb020;--cyan:#56f0ff;
+  --mono:ui-monospace,"JetBrains Mono","Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:radial-gradient(ellipse at top,#2b0828 0%,#0c0610 60%) fixed;color:var(--text);font-family:var(--mono);min-height:100%}
+body{display:flex;justify-content:center;padding:10px 8px 90px}
+.app{width:100%;max-width:470px;display:flex;flex-direction:column;gap:8px}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1.5px solid var(--line);border-radius:14px;box-shadow:0 0 18px #ff2fa855,inset 0 0 18px #ff2fa822;padding:10px}
+.row{display:flex;align-items:center;gap:8px}
+.between{justify-content:space-between}
+.tiny{font-size:9px;letter-spacing:.08em;color:var(--dim);text-transform:uppercase}
+.small{font-size:11px}
+.green{color:var(--green)} .red{color:var(--red)} .amber{color:var(--amber)} .dim{color:var(--dim)}
+.glow{text-shadow:0 0 10px currentColor}
+button{font-family:var(--mono);cursor:pointer}
+
+/* ---------- splash ---------- */
+#splash{position:fixed;inset:0;z-index:50;background:radial-gradient(circle at 50% 40%,#ff3db4 0%,#c3127e 45%,#5a0a3d 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;transition:opacity .6s}
+#splash.hide{opacity:0;pointer-events:none}
+.mascot{width:96px;height:96px;position:relative;animation:bob 2.4s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-8px)}}
+#splash h1{font-size:30px;color:#fff;text-shadow:0 2px 0 #7a0b4c}
+#splash .sub{font-size:10px;background:#3a0626;color:#ffc2e6;padding:3px 8px;border-radius:6px;letter-spacing:.15em}
+#splash ul{list-style:none;font-size:11px;color:#ffe0f2;margin-top:14px;line-height:1.9}
+#splash li::before{content:"✓ ";color:#fff}
+#splash .bar{width:160px;height:3px;background:#ffffff33;border-radius:3px;overflow:hidden;margin-top:14px}
+#splash .bar i{display:block;height:100%;width:0;background:#fff;animation:load 1.6s forwards}
+@keyframes load{to{width:100%}}
+
+/* ---------- header ---------- */
+.hdr .logo{width:30px;height:30px;border-radius:8px;background:#2b0f30;border:1px solid var(--line);display:grid;place-items:center}
+.hdr h2{font-size:15px;letter-spacing:.06em}
+.pill{font-size:10px;border-radius:999px;padding:2px 8px;border:1px solid}
+.live{color:var(--green);border-color:var(--green);box-shadow:0 0 8px #39ff9f66}
+.live::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:5px;animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.2}}
+.mode{font-weight:700}
+.mode.sim{color:var(--cyan);border-color:var(--cyan)}
+.mode.paper{color:var(--amber);border-color:var(--amber)}
+.mode.live{color:#fff;background:var(--red);border-color:var(--red);animation:blink 1.4s infinite}
+.ticker{overflow:hidden;white-space:nowrap;border-top:1px dashed #ff2fa855;margin-top:8px;padding-top:6px;font-size:10px}
+.ticker span{display:inline-block;padding-left:100%;animation:tick 28s linear infinite}
+@keyframes tick{to{transform:translateX(-100%)}}
+.gear{background:none;border:1px solid var(--line);color:var(--text);border-radius:8px;width:30px;height:30px;font-size:15px}
+
+/* ---------- equity ---------- */
+.eqrow{display:grid;grid-template-columns:1fr 96px;gap:6px;align-items:center}
+.equity{font-size:15px;color:var(--dim)} .equity b{color:var(--text);font-size:17px;letter-spacing:.05em}
+.pnl{font-size:38px;font-weight:800;line-height:1.05;letter-spacing:-.02em}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.badge{font-size:10px;padding:2px 6px;border-radius:6px;border:1px solid}
+.b-green{color:var(--green);border-color:var(--green);background:#39ff9f14}
+.b-pink{color:var(--pink);border-color:var(--pink);background:#ff3db414}
+.b-dim{color:var(--dim);border-color:#c58db555}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+.stat{background:#120714;border:1px solid #ff2fa855;border-radius:8px;padding:5px 6px}
+.stat b{display:block;font-size:13px;margin-top:2px}
+.wr{height:3px;background:#ffffff1a;border-radius:2px;margin-top:3px}.wr i{display:block;height:100%;background:var(--green);border-radius:2px}
+
+/* ---------- chart ---------- */
+.chartwrap{position:relative;height:120px;margin-top:8px;border-radius:10px;overflow:hidden;background:linear-gradient(180deg,#14051a 0%,#2a0730 100%)}
+#chart{position:absolute;inset:0;width:100%;height:100%}
+.tlabels{display:flex;justify-content:space-between;font-size:9px;color:var(--dim);margin-top:3px}
+
+/* ---------- engine panel ---------- */
+.term-h{font-size:10px;color:var(--dim);display:flex;align-items:center;gap:6px}
+.dots i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:3px}
+.grid2{display:grid;grid-template-columns:1fr 1.15fr;gap:8px;margin-top:8px}
+.sub{background:#120714;border:1px solid #ff2fa877;border-radius:10px;padding:8px}
+.radar{position:relative;width:100%;aspect-ratio:1;max-width:170px;margin:4px auto 0}
+.radar svg{width:100%;height:100%}
+.spin{transform-origin:50% 50%;animation:spin 6s linear infinite}
+.spin2{transform-origin:50% 50%;animation:spin 10s linear infinite reverse}
+@keyframes spin{to{transform:rotate(360deg)}}
+.tok{position:absolute;left:50%;top:50%;width:46px;height:46px;transform:translate(-50%,-50%);border-radius:50%;background:#2b0f30;border:2px solid var(--cyan);box-shadow:0 0 16px var(--cyan);display:grid;place-items:center;font-size:12px;font-weight:800;overflow:hidden}
+.tok img{width:100%;height:100%;object-fit:cover}
+.tpnl{text-align:center;font-size:17px;font-weight:800;margin-top:4px}
+.tstat{text-align:center;font-size:9px;letter-spacing:.1em}
+.intel h3{font-size:14px;display:flex;justify-content:space-between;align-items:center}
+.intel h3 small{font-size:9px;color:var(--green);border:1px solid var(--green);border-radius:4px;padding:1px 4px}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;margin:6px 0;font-size:10px}
+.kv b{display:block;font-size:12px;color:var(--text)}
+.checks{list-style:none;font-size:10px;line-height:1.55}
+.checks li.ok::before{content:"✓ ";color:var(--green)}
+.checks li.bad{color:var(--red)} .checks li.bad::before{content:"✗ "}
+.checks li.wait{color:var(--dim)} .checks li.wait::before{content:"· "}
+.feed{margin-top:8px;height:150px;overflow:hidden;font-size:10px;line-height:1.55;display:flex;flex-direction:column;justify-content:flex-end}
+.feed div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.feed .t{color:#9a6c8e}
+.r-SCOUT{color:var(--cyan)}.r-ANALYST{color:#c9a2ff}.r-SNIPER{color:var(--pink)}.r-TRACK{color:var(--amber)}.r-EXIT{color:var(--green)}.r-FILTER{color:var(--red)}.r-ERROR{color:#ff7b7b}.r-SYSTEM{color:#fff}
+.cmd{margin-top:6px;font-size:10px;color:var(--dim)} .cmd b{color:var(--text)}
+.cursor{display:inline-block;width:6px;height:11px;background:var(--text);vertical-align:-1px;animation:blink 1s infinite}
+
+/* ---------- positions ---------- */
+.pos{display:grid;grid-template-columns:1fr auto auto;gap:6px;align-items:center;font-size:11px;padding:5px 0;border-bottom:1px dashed #ff2fa833}
+.pos:last-child{border:none}
+.xbtn{background:#3a0626;border:1px solid var(--red);color:var(--red);border-radius:6px;font-size:10px;padding:2px 6px}
+
+/* ---------- tape bar ---------- */
+.tape{position:fixed;left:50%;transform:translateX(-50%);bottom:10px;width:calc(100% - 16px);max-width:470px;background:#1a0b1c;border:1.5px solid var(--line);border-radius:16px;box-shadow:0 0 18px #ff2fa866;display:flex;align-items:center;gap:10px;padding:8px 10px;z-index:10}
+.tape .disc{width:34px;height:34px;border-radius:50%;background:conic-gradient(var(--pink),var(--cyan),var(--green),var(--pink));animation:spin 4s linear infinite;flex:none}
+.tape .tt{font-weight:700;font-size:13px}
+.tape .tl{flex:1;overflow:hidden;white-space:nowrap;font-size:10px}
+.tape .tl span{display:inline-block;padding-left:100%;animation:tick 22s linear infinite}
+
+/* ---------- toast ---------- */
+#toasts{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:40;display:flex;flex-direction:column;gap:6px;width:calc(100% - 16px);max-width:470px;pointer-events:none}
+.toast{background:#1b0b1e;border:1px solid var(--line);border-radius:12px;padding:8px 10px;font-size:11px;box-shadow:0 6px 24px #000a;display:flex;gap:8px;align-items:center;animation:tin .3s}
+.toast.win{border-color:var(--green)} .toast.loss,.toast.error{border-color:var(--red)}
+@keyframes tin{from{transform:translateY(-20px);opacity:0}}
+
+/* ---------- drawer ---------- */
+#drawer{position:fixed;inset:0;background:#000a;z-index:30;display:none;justify-content:center;align-items:flex-end}
+#drawer.open{display:flex}
+#drawer .panel{width:100%;max-width:470px;max-height:85vh;overflow:auto;background:#160818;border:1.5px solid var(--line);border-radius:16px 16px 0 0;padding:14px}
+.ctrls{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:10px 0}
+.ctrls button{padding:9px;border-radius:10px;border:1px solid var(--line);background:#2b0f30;color:var(--text);font-size:12px}
+.ctrls .danger{border-color:var(--red);color:var(--red)}
+.cfg{font-size:10px;line-height:1.7;color:var(--dim);word-break:break-all}
+.cfg b{color:var(--text)}
+.warn{font-size:10px;color:var(--amber);border:1px solid #ffb02066;border-radius:8px;padding:8px;margin-top:8px;line-height:1.5}
+.conn{font-size:10px;color:var(--red)}
+
+body{padding:calc(env(safe-area-inset-top) + 8px) 8px 140px}
+.tape{bottom:calc(62px + env(safe-area-inset-bottom))}
+.nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;justify-content:center;background:#12061599;backdrop-filter:blur(8px);border-top:1px solid #ff2fa855;padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+.nav div{display:flex;gap:6px;width:100%;max-width:470px}
+.nav button{flex:1;background:none;border:1px solid transparent;border-radius:10px;color:var(--dim);padding:7px 0;font-size:11px}
+.nav button b{display:block;font-size:17px}
+.nav button.on{color:var(--text);border-color:var(--line);background:#2b0f30;box-shadow:0 0 10px #ff2fa855}
+.runbtn{width:100%;padding:12px;border-radius:12px;font-size:14px;font-weight:800;letter-spacing:.1em;border:1.5px solid}
+.runbtn.go{background:#0f2a1d;color:var(--green);border-color:var(--green);box-shadow:0 0 14px #39ff9f55}
+.runbtn.stop{background:#2a0b12;color:var(--red);border-color:var(--red)}
+.btn{display:block;width:100%;padding:11px;border-radius:10px;border:1px solid var(--line);background:#2b0f30;color:var(--text);font-size:13px;margin-top:8px;text-align:center}
+.btn.alt{background:#120714}
+.btn.danger{border-color:var(--red);color:var(--red);background:#1c0710}
+.btn.green{border-color:var(--green);color:var(--green);background:#0f2a1d}
+.addr{font-size:11px;word-break:break-all;background:#120714;border:1px dashed #ff2fa877;border-radius:8px;padding:8px;margin-top:6px}
+.big{font-size:24px;font-weight:800;margin-top:4px}
+label.f{display:block;font-size:10px;color:var(--dim);margin-top:9px;text-transform:uppercase;letter-spacing:.06em}
+input.i,textarea.i{width:100%;margin-top:3px;background:#120714;border:1px solid #ff2fa877;border-radius:8px;color:var(--text);padding:9px;font-family:var(--mono);font-size:13px}
+textarea.i{min-height:84px;font-size:11px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.sw{display:flex;align-items:center;justify-content:space-between;font-size:12px;padding:8px 0;border-bottom:1px dashed #ff2fa833}
+.sw input{width:20px;height:20px;accent-color:#ff3db4}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px}
+.modes label{border:1px solid #ff2fa877;border-radius:10px;padding:9px 4px;text-align:center;font-size:12px}
+.modes input{display:none}
+.modes label:has(input:checked){background:#2b0f30;border-color:var(--pink);box-shadow:0 0 10px #ff2fa866;color:#fff}
+h4{font-size:12px;letter-spacing:.1em;color:var(--pink);margin-bottom:4px}
+.note{font-size:10px;color:var(--dim);line-height:1.5;margin-top:6px}
+.secret{font-size:11px;word-break:break-all;color:var(--amber);background:#1c1206;border:1px solid var(--amber);border-radius:8px;padding:8px;margin-top:8px}
+</style>
+</head>
+<body>
+
+<div id="splash">
+  <div class="mascot" id="logoSplash"></div>
+  <h1>RIT</h1>
+  <div class="sub">RIT TERMINAL · SOLANA</div>
+  <ul>
+    <li>smart-wallet stream</li>
+    <li>trend reader</li>
+    <li>rug guard</li>
+    <li>auto exit · trailing stop</li>
+    <li>copy engine</li>
+  </ul>
+  <div class="bar"><i></i></div>
+</div>
+
+<div id="toasts"></div>
+
+<div class="app">
+  <div class="card hdr">
+    <div class="row between">
+      <div class="row">
+        <div class="logo" id="logoSmall"></div>
+        <div><h2>RIT</h2><div class="tiny">// RIT TERMINAL · SOLANA MAINNET</div></div>
+      </div>
+      <div class="row">
+        <span class="pill mode" id="modeBadge">—</span>
+        <span class="pill live" id="livePill" style="display:none">LIVE</span>
+      </div>
+    </div>
+    <div class="ticker"><span id="ticker">bot stopped · press START</span></div>
+    <div class="conn" id="conn"></div>
+  </div>
+
+  <!-- ================= DASHBOARD ================= -->
+  <div class="tab" id="tab-dash">
+    <button class="runbtn go" id="runBtn" data-act="run">▶ START BOT</button>
+    <div class="card" style="margin-top:8px">
+      <div class="eqrow">
+        <div>
+          <div class="equity">EQUITY <b id="equity">$0.00</b></div>
+          <div class="tiny" style="margin-top:4px">PNL · SINCE <span id="since">--:--</span></div>
+          <div class="pnl green glow" id="pnl">+$0.00</div>
+          <div class="badges">
+            <span class="badge b-green" id="pnlPct">▲ +0.0%</span>
+            <span class="badge b-pink" id="ath" style="display:none">★ NEW ATH</span>
+            <span class="badge b-dim" id="solbal">◎ 0.000 SOL</span>
+          </div>
+        </div>
+        <svg viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r="40" fill="none" stroke="#ffffff14" stroke-width="9" stroke-dasharray="188 252" transform="rotate(135 50 50)"/>
+          <circle id="gArc" cx="50" cy="50" r="40" fill="none" stroke="url(#gg)" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 252" transform="rotate(135 50 50)"/>
+          <defs><linearGradient id="gg"><stop offset="0" stop-color="#39ff9f"/><stop offset=".6" stop-color="#ffb020"/><stop offset="1" stop-color="#ff4d6d"/></linearGradient></defs>
+          <text x="50" y="52" text-anchor="middle" fill="#fff" font-size="17" font-weight="800" font-family="monospace" id="gTxt">1.00x</text>
+          <text x="50" y="66" text-anchor="middle" fill="#c58db5" font-size="7" font-family="monospace">MULT</text>
+        </svg>
+      </div>
+      <div class="stats">
+        <div class="stat"><span class="tiny">Best trade</span><b class="green" id="best">$0</b></div>
+        <div class="stat"><span class="tiny">Worst</span><b class="red" id="worst">$0</b></div>
+        <div class="stat"><span class="tiny">Win rate</span><b id="wr">0%</b><div class="wr"><i id="wrBar" style="width:0"></i></div></div>
+        <div class="stat"><span class="tiny">Copies</span><b id="copies">0</b></div>
+      </div>
+      <div class="chartwrap"><canvas id="chart"></canvas></div>
+      <div class="tlabels"><span id="t0">--:--</span><span id="t1">--:--</span></div>
+    </div>
+
+    <div class="card" style="margin-top:8px">
+      <div class="term-h"><span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>
+        <span>rit@solana: ~/copy-engine — target</span></div>
+      <div class="grid2">
+        <div class="sub">
+          <div class="tiny">TARGET · <span id="tw">0</span> SMART WALLETS</div>
+          <div class="radar">
+            <svg viewBox="0 0 100 100">
+              <circle cx="50" cy="50" r="46" fill="none" stroke="#56f0ff33" stroke-width=".6"/>
+              <circle cx="50" cy="50" r="34" fill="none" stroke="#56f0ff44" stroke-width=".6"/>
+              <g class="spin"><circle cx="50" cy="50" r="40" fill="none" stroke="#56f0ff" stroke-width="1.4" stroke-dasharray="18 10 4 10"/></g>
+              <g class="spin2"><circle cx="50" cy="50" r="29" fill="none" stroke="#ff3db4" stroke-width="1.2" stroke-dasharray="6 6"/></g>
+              <path d="M8 22V8h14M92 22V8H78M8 78v14h14M92 78v14H78" fill="none" stroke="#56f0ff" stroke-width="1.6"/>
+              <g id="blips"></g>
+            </svg>
+            <div class="tok" id="tok">?</div>
+          </div>
+          <div class="tpnl" id="tpnl">$0.00</div>
+          <div class="tstat" id="tstat">● IDLE</div>
+        </div>
+        <div class="sub intel">
+          <div class="tiny">INTEL</div>
+          <h3><span id="isym">$—</span><small id="imc">MC —</small></h3>
+          <div class="kv">
+            <div>VOL 24H<b id="ivol">—</b></div><div>TXNS<b id="itx">—</b></div>
+            <div>SMART $<b id="ism">—</b></div><div>SIZE<b id="isize">—</b></div>
+          </div>
+          <ul class="checks" id="ichecks"><li class="wait">waiting for signal</li></ul>
+        </div>
+      </div>
+      <div class="feed" id="feed"></div>
+      <div class="cmd">rit@copy-engine$ <b>lock --follow smart-money</b> <span class="cursor"></span></div>
+    </div>
+
+    <div class="card" style="margin-top:8px">
+      <div class="row between"><span class="tiny">OPEN POSITIONS</span><span class="tiny" id="posCount">0</span></div>
+      <div id="positions"><div class="small dim" style="padding:6px 0">no open positions</div></div>
+      <div class="ctrls">
+        <button data-a="pause">⏸ Pause</button>
+        <button data-a="resume">▶ Resume</button>
+        <button data-a="kill" class="danger">⛔ Kill (sell all)</button>
+        <button data-a="reset" id="resetBtn">↺ Reset paper</button>
+      </div>
+      <div class="tiny" style="margin:8px 0 4px">RECENT TRADES</div>
+      <div id="closedList" class="small"></div>
+      <div class="warn" id="warn"></div>
+    </div>
+  </div>
+
+  <!-- ================= WALLET ================= -->
+  <div class="tab" id="tab-wallet" style="display:none">
+    <div class="card" id="wNone">
+      <h4>CONNECT WALLET</h4>
+      <div class="note">RIT trades from a wallet stored <b>on this phone</b>, encrypted with your PIN. Your private key never leaves the phone.</div>
+      <button class="btn green" data-act="create">＋ Create new bot wallet (recommended)</button>
+      <div class="note">Then fund it from Phantom with one tap and withdraw back any time.</div>
+      <button class="btn alt" data-act="import">⇣ Import my wallet (private key)</button>
+      <div class="note">Only import a wallet that holds trading money, never your main savings wallet.</div>
+    </div>
+
+    <div class="card" id="wLocked" style="display:none">
+      <h4>WALLET LOCKED</h4>
+      <div class="addr" id="wLockedAddr"></div>
+      <button class="btn green" data-act="unlock">🔓 Unlock with PIN</button>
+      <button class="btn danger" data-act="remove">Delete wallet from phone</button>
+    </div>
+
+    <div id="wOpen" style="display:none">
+      <div class="card">
+        <h4>BOT WALLET</h4>
+        <div class="big" id="wBal">—</div>
+        <div class="addr" id="wAddr"></div>
+        <button class="btn alt" data-act="copyAddr">⧉ Copy address</button>
+      </div>
+      <div class="card" style="margin-top:8px">
+        <h4>DEPOSIT FROM PHANTOM</h4>
+        <label class="f">Amount (SOL)</label>
+        <input class="i" id="wDepAmt" type="number" inputmode="decimal" step="0.01" value="0.5">
+        <button class="btn green" data-act="deposit">Open Phantom &amp; deposit</button>
+        <div class="note">Opens Phantom (or Solflare) with the bot wallet as receiver. You approve the transfer in Phantom.</div>
+      </div>
+      <div class="card" style="margin-top:8px">
+        <h4>WITHDRAW TO MY WALLET</h4>
+        <label class="f">My Phantom address</label>
+        <input class="i" id="wOwner" placeholder="paste your Phantom address" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="two"><button class="btn alt" data-act="pasteOwner">Paste</button><button class="btn alt" data-act="saveOwner">Save</button></div>
+        <button class="btn" data-act="withdraw">↑ Withdraw SOL</button>
+      </div>
+      <div class="card" style="margin-top:8px">
+        <h4>SECURITY</h4>
+        <button class="btn alt" data-act="backup">🔑 Backup private key</button>
+        <div id="wSecretBox" style="display:none"><div class="secret" id="wSecret"></div><button class="btn alt" data-act="copySecret">Copy key</button><div class="note">Write it down offline. Hidden again in 60 s.</div></div>
+        <button class="btn alt" data-act="lock">🔒 Lock wallet</button>
+        <button class="btn danger" data-act="remove">Delete wallet from phone</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= SETTINGS ================= -->
+  <div class="tab" id="tab-settings" style="display:none">
+    <div class="card">
+      <h4>MODE</h4>
+      <div class="modes">
+        <label><input type="radio" name="mode" value="sim">SIM</label>
+        <label><input type="radio" name="mode" value="paper">PAPER</label>
+        <label><input type="radio" name="mode" value="live">LIVE</label>
+      </div>
+      <div class="note">SIM: all simulated · PAPER: real signals, fake fills · LIVE: real swaps with the bot wallet.</div>
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>SMART WALLETS TO COPY</h4>
+      <textarea class="i" id="s_smartWallets" placeholder="one Solana address per line" autocapitalize="off" spellcheck="false"></textarea>
+      <div class="two">
+        <div><label class="f">Min wallets (confluence)</label><input class="i" id="s_minSmartWallets" type="number"></div>
+        <div><label class="f">Window (sec)</label><input class="i" id="s_confluenceWindowSec" type="number"></div>
+      </div>
+      <label class="f">Poll every (sec)</label><input class="i" id="s_walletPollSec" type="number">
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>SIZE &amp; RISK</h4>
+      <div class="two">
+        <div><label class="f">Trade size (SOL)</label><input class="i" id="s_tradeSizeSol" type="number" step="0.01"></div>
+        <div><label class="f">Max open</label><input class="i" id="s_maxOpenPositions" type="number"></div>
+        <div><label class="f">Daily loss limit (SOL)</label><input class="i" id="s_dailyLossLimitSol" type="number" step="0.01"></div>
+        <div><label class="f">Keep in reserve (SOL)</label><input class="i" id="s_minSolReserve" type="number" step="0.01"></div>
+        <div><label class="f">Slippage (bps)</label><input class="i" id="s_slippageBps" type="number"></div>
+        <div><label class="f">Paper start (SOL)</label><input class="i" id="s_startingSol" type="number" step="0.1"></div>
+      </div>
+      <label class="f">Priority fee (lamports or auto)</label><input class="i" id="s_priorityFee">
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>EXITS</h4>
+      <div class="two">
+        <div><label class="f">Stop-loss %</label><input class="i" id="s_stopLossPct" type="number"></div>
+        <div><label class="f">Take-profit % (0=off)</label><input class="i" id="s_takeProfitPct" type="number"></div>
+        <div><label class="f">Trail arms at +%</label><input class="i" id="s_trailActivatePct" type="number"></div>
+        <div><label class="f">Trail distance %</label><input class="i" id="s_trailPct" type="number"></div>
+      </div>
+      <label class="f">Time stop (min)</label><input class="i" id="s_maxHoldMin" type="number">
+      <div class="sw">Exit when smart wallet sells <input type="checkbox" id="s_exitWhenSmartSells"></div>
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>RUG GUARD</h4>
+      <div class="two">
+        <div><label class="f">Min liquidity $</label><input class="i" id="s_minLiquidityUsd" type="number"></div>
+        <div><label class="f">Max dev %</label><input class="i" id="s_maxDevPct" type="number"></div>
+        <div><label class="f">Max top 10 %</label><input class="i" id="s_maxTop10Pct" type="number"></div>
+        <div><label class="f">Max 1h pump %</label><input class="i" id="s_max1hChangePct" type="number"></div>
+        <div><label class="f">Max rugcheck score</label><input class="i" id="s_maxRugScore" type="number"></div>
+      </div>
+      <div class="sw">Require LP locked <input type="checkbox" id="s_requireLpLocked"></div>
+      <div class="sw">Require mint revoked <input type="checkbox" id="s_requireMintRevoked"></div>
+      <div class="sw">Require freeze revoked <input type="checkbox" id="s_requireFreezeRevoked"></div>
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>APP</h4>
+      <label class="f">RPC URL (Helius / QuickNode recommended)</label><input class="i" id="s_rpcUrl" autocapitalize="off" spellcheck="false">
+      <div class="sw">Keep screen on while bot runs <input type="checkbox" id="s_keepAwake"></div>
+      <div class="sw">Trade notifications <input type="checkbox" id="s_notifications"></div>
+      <button class="btn green" data-act="saveSettings">Save settings</button>
+      <button class="btn alt" data-act="resetSettings">Restore defaults</button>
+      <div class="note">RIT v1.0 · The bot only trades while the app is open. Android may pause it in the background.</div>
+    </div>
+  </div>
+</div>
+
+<div class="tape">
+  <div class="disc"></div>
+  <div class="tt">Trade tape</div>
+  <div class="tl"><span id="tape">no closed trades yet</span></div>
+</div>
+
+<nav class="nav"><div>
+  <button data-tab="dash" class="on"><b>◉</b>Dashboard</button>
+  <button data-tab="wallet"><b>◎</b>Wallet</button>
+  <button data-tab="settings"><b>⚙</b>Settings</button>
+</div></nav>
+
+<script src="app.js"></script>
+</body>
+</html>

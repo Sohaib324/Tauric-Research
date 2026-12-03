@@ -1,0 +1,16 @@
+{
+  "appId": "com.rit.trader",
+  "appName": "RIT",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "LocalNotifications": {
+      "iconColor": "#FF3DB4"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">RIT</string>
+    <string name="title_activity_main">RIT</string>
+    <string name="package_name">com.rit.trader</string>
+    <string name="custom_url_scheme">com.rit.trader</string>
+</resources>

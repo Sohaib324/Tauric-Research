@@ -1,0 +1,28 @@
+{
+  "name": "rit-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RIT - Solana smart-wallet copy-trading app for Android",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.js --bundle --minify --format=iife --platform=browser --target=chrome90 --inject:src/shims.js --define:global=globalThis --outfile=www/app.js",
+    "sync": "npm run build && npx cap sync android",
+    "serve": "npx http-server www -p 8099 -c-1"
+  },
+  "dependencies": {
+    "@capacitor-community/keep-awake": "~7.1.0",
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.4.0",
+    "@capacitor/local-notifications": "^7.0.0",
+    "@capacitor/preferences": "^7.0.0",
+    "@solana/web3.js": "^1.98.0",
+    "bs58": "^6.0.0",
+    "buffer": "^6.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^7.4.0",
+    "esbuild": "^0.24.0"
+  }
+}
