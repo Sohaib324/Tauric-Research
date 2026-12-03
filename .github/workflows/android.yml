@@ -28,9 +28,16 @@ jobs:
         if: env.HAS_KEY == 'true'
         working-directory: android
         env:
-          RIT_KEYSTORE_PASSWORD: ${{ secrets.RIT_KEYSTORE_PASSWORD }}
+          KS_B64: ${{ secrets.RIT_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.RIT_KEYSTORE_PASSWORD }}
         run: |
-          echo "${{ secrets.RIT_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/rit.jks"
+          # tolerate spaces, line breaks and quotes added while pasting
+          B64=$(printf '%s' "$KS_B64" | tr -d ' \r\n\t"' )
+          export RIT_KEYSTORE_PASSWORD=$(printf '%s' "$KS_PW" | tr -d ' \r\n\t"')
+          echo "keystore secret length: ${#B64} (expected 3460) · password length: ${#RIT_KEYSTORE_PASSWORD} (expected 32)"
+          if [ -z "$RIT_KEYSTORE_PASSWORD" ]; then echo "::error::RIT_KEYSTORE_PASSWORD secret is missing or empty"; exit 1; fi
+          printf '%s' "$B64" | base64 -d > "$RUNNER_TEMP/rit.jks" || { echo "::error::RIT_KEYSTORE_B64 is not valid base64 (paste the whole RIT_KEYSTORE_B64.txt content)"; exit 1; }
+          keytool -list -keystore "$RUNNER_TEMP/rit.jks" -storepass "$RIT_KEYSTORE_PASSWORD" -alias rit >/dev/null || { echo "::error::keystore and password do not match"; exit 1; }
           export RIT_KEYSTORE_PATH="$RUNNER_TEMP/rit.jks"
           chmod +x gradlew && ./gradlew assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk ../RIT.apk
