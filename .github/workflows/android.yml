@@ -3,6 +3,8 @@ on:
   push:
     branches: [rit-app]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,3 +29,11 @@ jobs:
         with:
           name: RIT-apk
           path: RIT.apk
+      - name: Publish APK to the rit-apk branch
+        run: |
+          mkdir out && cp RIT.apk out/ && cd out
+          git init -q -b rit-apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add RIT.apk && git commit -qm "RIT.apk from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" rit-apk
