@@ -48,6 +48,8 @@ export class SimMarket extends EventEmitter {
       mintAuth: Math.random() < 0.08 ? fakeAddr() : null,
       freezeAuth: Math.random() < 0.05 ? fakeAddr() : null,
       score: Math.floor(rnd(1, 45)),
+      honeypot: Math.random() < 0.07,
+      taxBps: Math.random() < 0.06 ? Math.floor(rnd(100, 1000)) : 0,
       buyers: new Set(),
     };
     this.tokens.set(mint, t);
@@ -127,6 +129,17 @@ export class SimMarket extends EventEmitter {
       creator: 'DEV', topHolders: holders.sort((a, b) => b.pct - a.pct), token: { supply: t.supply },
       markets: [{ lp: { lpLockedPct: t.lpLocked } }], mintAuthority: t.mintAuth, freezeAuthority: t.freezeAuth, score_normalised: t.score,
     };
+  }
+  async honeypotCheck(mint, sizeSol) {
+    const t = this.tokens.get(mint);
+    if (!t) return { buyRoute: false, sellRoute: false, error: 'unknown token' };
+    if (t.honeypot) return { buyRoute: true, sellRoute: false, error: 'sell: no route', priceImpactPct: rnd(0.2, 3) };
+    const impact = (sizeSol * this.solUsd) / Math.max(t.liquidityUsd, 1) * 100;
+    return { buyRoute: true, sellRoute: true, priceImpactPct: impact, roundTripLossPct: impact * 2 + 0.6 + t.taxBps / 50, route: 'Raydium' };
+  }
+  async getMintInfo(mint) {
+    const t = this.tokens.get(mint);
+    return { decimals: 6, program: t?.taxBps ? 'token2022' : 'spl', transferFeeBps: t?.taxBps || 0, permanentDelegate: false, nonTransferable: false, transferHook: false, defaultFrozen: false };
   }
   async holds(wallet, mint) { return !!this.holdings.get(`${wallet}|${mint}`); }
 }

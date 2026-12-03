@@ -13,7 +13,13 @@ import { PaperExecutor, LiveExecutor } from './executor.js';
 import { SimMarket } from './sim.js';
 import { Engine } from './engine.js';
 import * as vault from './vault.js';
-import { render, renderConfig, toastUI, $, LOGO } from './ui.js';
+import { render, renderConfig, renderWallets, renderAnalysis, toastUI, $, LOGO, esc } from './ui.js';
+import { NativeBiometric } from '@capgo/capacitor-native-biometric';
+import * as phantom from './phantom.js';
+import { alert as tgAlert, sendTelegram } from './telegram.js';
+import { analyzeWallet } from './analyzer.js';
+import { scores, blacklist } from './store.js';
+import { checkForUpdate } from './updater.js';
 
 loadSettings();
 
@@ -57,7 +63,8 @@ async function startBot() {
   }
   const engine = new Engine({ provider, watcher, executor, mode: config.mode });
   engine.on('update', s => { s.config = publicConfig(); render(s); });
-  engine.on('toast', t => { toastUI(t); notify(t); });
+  engine.on('toast', t => { toastUI(t); notify(t); tgAlert(t.msg); });
+  engine.on('log', l => { if (l.role === 'ERROR' && /SELL FAILED|buy failed/i.test(l.msg)) tgAlert('⚠ ' + l.msg); });
   app.engine = engine; app.watcher = watcher; app.running = true;
   updateRunButton();
   if (config.keepAwake) KeepAwake.keepAwake().catch(() => {});
@@ -125,6 +132,9 @@ async function refreshWallet() {
   show('wOpen');
   $('wAddr').textContent = v.address;
   $('wOwner').value = v.owner || '';
+  $('wOwnerTag').textContent = v.owner ? `connected: ${v.owner.slice(0, 4)}…${v.owner.slice(-4)}` : 'not connected';
+  $('bioBtn').textContent = localStorage.getItem(BIO_FLAG) === '1' ? '☝ Fingerprint unlock: ON (tap to turn off)' : '☝ Turn on fingerprint unlock';
+  $('bioBtn').style.display = Capacitor.isNativePlatform() ? '' : 'none';
   $('wBal').textContent = '…';
   try {
     const bal = await connection().getBalance(app.kp.publicKey, 'confirmed');
@@ -148,6 +158,7 @@ const actions = {
     const kp = Keypair.generate();
     await vault.saveVault(kp, pin);
     app.kp = kp;
+    await offerBiometric(pin);
     toastUI({ msg: 'Bot wallet created. Back up the key (Wallet → Backup).', kind: 'win' });
     await refreshWallet();
   },
@@ -160,16 +171,71 @@ const actions = {
     if (!pin) return;
     await vault.saveVault(kp, pin, { imported: true });
     app.kp = kp;
+    await offerBiometric(pin);
     toastUI({ msg: `Wallet connected ${kp.publicKey.toBase58().slice(0, 4)}…`, kind: 'win' });
     await refreshWallet();
   },
   async unlock() {
+    if (localStorage.getItem(BIO_FLAG) === '1') {
+      try {
+        await NativeBiometric.verifyIdentity({ reason: 'Unlock the RIT bot wallet', title: 'Unlock RIT', subtitle: 'Fingerprint or face', negativeButtonText: 'Use PIN' });
+        const c = await NativeBiometric.getCredentials({ server: BIO_SERVER });
+        app.kp = await vault.unlockVault(c.password);
+        toastUI({ msg: 'Wallet unlocked', kind: 'win' });
+        return refreshWallet();
+      } catch { /* fall back to PIN */ }
+    }
     const pin = prompt('Enter PIN');
     if (!pin) return;
-    try { app.kp = await vault.unlockVault(pin); toastUI({ msg: 'Wallet unlocked', kind: 'win' }); }
-    catch (e) { toastUI({ msg: e.message, kind: 'error' }); }
+    try {
+      app.kp = await vault.unlockVault(pin);
+      toastUI({ msg: 'Wallet unlocked', kind: 'win' });
+      await offerBiometric(pin);
+    } catch (e) { toastUI({ msg: e.message, kind: 'error' }); }
     await refreshWallet();
   },
+  async bioToggle() {
+    if (localStorage.getItem(BIO_FLAG) === '1') {
+      await NativeBiometric.deleteCredentials({ server: BIO_SERVER }).catch(() => {});
+      localStorage.removeItem(BIO_FLAG);
+      toastUI({ msg: 'Fingerprint unlock off' });
+    } else {
+      const pin = prompt('Enter PIN to turn on fingerprint unlock');
+      if (!pin) return;
+      try { await vault.unlockVault(pin); } catch (e) { return toastUI({ msg: e.message, kind: 'error' }); }
+      await offerBiometric(pin, true);
+    }
+    await refreshWallet();
+  },
+  async phantomConnect() {
+    if (!Capacitor.isNativePlatform()) return toastUI({ msg: 'Phantom connect works in the Android app', kind: 'error' });
+    location.href = phantom.connectUrl();
+  },
+  async testTelegram() {
+    const token = $('s_telegramToken').value.trim(), chat = $('s_telegramChatId').value.trim();
+    const prev = { telegramToken: config.telegramToken, telegramChatId: config.telegramChatId };
+    Object.assign(config, { telegramToken: token, telegramChatId: chat });
+    try { await sendTelegram('test message ✅ alerts are working', { force: true }); toastUI({ msg: 'Telegram test sent', kind: 'win' }); }
+    catch (e) { toastUI({ msg: 'Telegram: ' + e.message, kind: 'error' }); }
+    finally { Object.assign(config, prev); }
+  },
+  async analyze() {
+    const addr = $('aAddr').value.trim();
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) return toastUI({ msg: 'Enter a valid wallet address', kind: 'error' });
+    if (config.mode === 'sim' && !navigator.onLine) return toastUI({ msg: 'Needs internet', kind: 'error' });
+    $('aOut').innerHTML = '<div class="note">reading wallet history…</div>';
+    try {
+      const r = await analyzeWallet(connection(), addr, { limit: Number($('aLimit').value) || 200, onProgress: m => { $('aOut').innerHTML = `<div class="note">${esc(m)}…</div>`; } });
+      renderAnalysis(r, config.smartWallets.includes(addr));
+    } catch (e) { $('aOut').innerHTML = `<div class="note red">failed: ${esc(e.message)}</div>`; }
+  },
+  async addAnalyzed() {
+    const addr = $('aAddr').value.trim();
+    if (!config.smartWallets.includes(addr)) { saveSettings({ smartWallets: [...config.smartWallets, addr] }); fillSettingsForm(); }
+    toastUI({ msg: 'Wallet added to copy list', kind: 'win' });
+  },
+  async clearBlacklist() { if (confirm('Clear the token and developer blacklist?')) { blacklist.clear(); renderWalletsPanel(); toastUI({ msg: 'Blacklist cleared' }); } },
+  async update() { if (app.update?.url) location.href = app.update.url; },
   async lock() {
     if (app.running && config.mode === 'live') await stopBot();
     app.kp = null; await refreshWallet();
@@ -212,12 +278,46 @@ const actions = {
   async remove() {
     if (!confirm('Delete the bot wallet from this phone? Make sure you have the backup key or the wallet is empty.')) return;
     if (prompt('Type DELETE to confirm') !== 'DELETE') return;
-    await stopBot(); await vault.deleteVault(); app.kp = null; await refreshWallet();
+    await stopBot(); await vault.deleteVault(); app.kp = null;
+    await NativeBiometric.deleteCredentials({ server: BIO_SERVER }).catch(() => {});
+    localStorage.removeItem(BIO_FLAG);
+    await refreshWallet();
   },
   async run() { app.running ? await stopBot() : await startBot(); },
   async saveSettings() { await saveSettingsFromForm(); },
   async resetSettings() { if (confirm('Reset all settings to defaults?')) { saveSettings({ ...DEFAULTS }); fillSettingsForm(); toastUI({ msg: 'Defaults restored' }); } },
 };
+
+const BIO_FLAG = 'rit.bio';
+const BIO_SERVER = 'com.rit.trader.vault';
+
+/** Stores the PIN in the Android Keystore behind a fingerprint / face check. */
+async function offerBiometric(pin, force = false) {
+  if (!Capacitor.isNativePlatform() || localStorage.getItem(BIO_FLAG) === '1') return;
+  try {
+    const a = await NativeBiometric.isAvailable({ useFallback: false });
+    if (!a.isAvailable) { if (force) toastUI({ msg: 'No fingerprint / face unlock set up on this phone', kind: 'error' }); return; }
+    if (!force && !confirm('Use fingerprint / face to unlock RIT next time?')) return;
+    await NativeBiometric.verifyIdentity({ reason: 'Confirm to enable fingerprint unlock', title: 'Enable fingerprint unlock' });
+    await NativeBiometric.setCredentials({ username: 'pin', password: pin, server: BIO_SERVER });
+    localStorage.setItem(BIO_FLAG, '1');
+    toastUI({ msg: 'Fingerprint unlock on', kind: 'win' });
+  } catch (e) { if (force) toastUI({ msg: 'Biometric: ' + (e.message || e), kind: 'error' }); }
+}
+
+async function onPhantomReturn(url) {
+  try {
+    const r = phantom.handleRedirect(url);
+    await vault.setOwner(r.publicKey);
+    toastUI({ msg: `Phantom connected ${r.publicKey.slice(0, 4)}…${r.publicKey.slice(-4)}`, kind: 'win' });
+    showTab('wallet');
+  } catch (e) { toastUI({ msg: e.message, kind: 'error' }); }
+}
+
+function renderWalletsPanel() {
+  const list = scores.list(config.smartWallets);
+  renderWallets(list, blacklist.counts());
+}
 
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); } catch {
@@ -226,9 +326,9 @@ async function copy(text) {
 }
 
 // ------------------------------------------------------------------ settings tab
-const NUM_FIELDS = ['minSmartWallets', 'confluenceWindowSec', 'walletPollSec', 'startingSol', 'tradeSizeSol', 'maxOpenPositions', 'dailyLossLimitSol', 'minSolReserve', 'slippageBps', 'stopLossPct', 'trailActivatePct', 'trailPct', 'takeProfitPct', 'maxHoldMin', 'minLiquidityUsd', 'maxDevPct', 'maxTop10Pct', 'max1hChangePct', 'maxRugScore'];
-const BOOL_FIELDS = ['exitWhenSmartSells', 'requireLpLocked', 'requireMintRevoked', 'requireFreezeRevoked', 'keepAwake', 'notifications'];
-const STR_FIELDS = ['rpcUrl', 'priorityFee'];
+const NUM_FIELDS = ['sizeStepPct', 'maxTradeSizeSol', 'tp1Pct', 'tp1SellPct', 'lossStreakPause', 'cooldownMin', 'scoreMinTrades', 'scoreMinWinRate', 'scoreMaxLossSol', 'jitoTipLamports', 'maxRoundTripLossPct', 'maxPriceImpactPct', 'maxTransferFeeBps', 'minSmartWallets', 'confluenceWindowSec', 'walletPollSec', 'startingSol', 'tradeSizeSol', 'maxOpenPositions', 'dailyLossLimitSol', 'minSolReserve', 'slippageBps', 'stopLossPct', 'trailActivatePct', 'trailPct', 'takeProfitPct', 'maxHoldMin', 'minLiquidityUsd', 'maxDevPct', 'maxTop10Pct', 'max1hChangePct', 'maxRugScore'];
+const BOOL_FIELDS = ['useWebsocket', 'runInBackground', 'autoBlacklist', 'autoDisableWallets', 'honeypotCheck', 'exitWhenSmartSells', 'requireLpLocked', 'requireMintRevoked', 'requireFreezeRevoked', 'keepAwake', 'notifications'];
+const STR_FIELDS = ['rpcUrl', 'priorityFee', 'wsUrl', 'telegramToken', 'telegramChatId', 'execMode'];
 
 function fillSettingsForm() {
   document.querySelectorAll('[name=mode]').forEach(r => { r.checked = r.value === config.mode; });
@@ -246,6 +346,9 @@ async function saveSettingsFromForm() {
   for (const k of STR_FIELDS) patch[k] = $('s_' + k).value.trim() || DEFAULTS[k];
   for (const k of BOOL_FIELDS) patch[k] = $('s_' + k).checked;
   try { new URL(patch.rpcUrl); } catch { return toastUI({ msg: 'Invalid RPC URL', kind: 'error' }); }
+  if (patch.wsUrl && !/^wss?:\/\//.test(patch.wsUrl)) return toastUI({ msg: 'Websocket URL must start with wss://', kind: 'error' });
+  if (!['jito', 'rpc'].includes(patch.execMode)) patch.execMode = 'jito';
+  if (patch.tp1SellPct >= 100) return toastUI({ msg: 'Partial sell % must be below 100', kind: 'error' });
   const wasRunning = app.running;
   if (wasRunning) await stopBot();
   saveSettings(patch);
@@ -259,7 +362,7 @@ function showTab(name) {
   document.querySelectorAll('.tab').forEach(t => { t.style.display = t.id === 'tab-' + name ? '' : 'none'; });
   document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   if (name === 'wallet') refreshWallet();
-  if (name === 'settings') fillSettingsForm();
+  if (name === 'settings') { fillSettingsForm(); renderWalletsPanel(); }
   window.scrollTo(0, 0);
 }
 
@@ -274,6 +377,10 @@ document.addEventListener('click', async e => {
     try { await app.engine.control(ctl.dataset.a); } catch (err) { toastUI({ msg: err.message, kind: 'error' }); }
     return;
   }
+  const tog = e.target.closest('[data-wtoggle]');
+  if (tog) { const w = tog.dataset.wtoggle; scores.set(w, scores.isDisabled(w)); renderWalletsPanel(); return; }
+  const an = e.target.closest('[data-analyze]');
+  if (an) { $('aAddr').value = an.dataset.analyze; actions.analyze(); $('aAddr').scrollIntoView({ behavior: 'smooth' }); return; }
   const close = e.target.closest('[data-close]');
   if (close && app.engine && confirm('Sell this position now?')) await app.engine.control('close', close.dataset.close);
 });
@@ -285,9 +392,18 @@ async function boot() {
   await refreshWallet();
   if (Capacitor.isNativePlatform()) {
     LocalNotifications.requestPermissions().catch(() => {});
+    CapApp.addListener('appUrlOpen', ({ url }) => { if (url?.startsWith('rit://phantom-connect')) onPhantomReturn(url); });
+    CapApp.getLaunchUrl().then(r => { if (r?.url?.startsWith('rit://phantom-connect')) onPhantomReturn(r.url); }).catch(() => {});
     CapApp.addListener('backButton', () => { if (!document.getElementById('tab-dash').style.display) return CapApp.minimizeApp(); showTab('dash'); });
   }
   setTimeout(() => $('splash').classList.add('hide'), 1800);
+  if (Capacitor.isNativePlatform()) CapApp.getInfo().then(i => { $('verNote').textContent = `RIT v${i.version} (build ${i.build}) · background mode keeps trading with the screen off.`; }).catch(() => {});
+  checkForUpdate().then(u => {
+    if (!u) return;
+    app.update = u;
+    $('updBar').style.display = '';
+    $('updTxt').textContent = `RIT ${u.versionName} available${u.notes ? ' · ' + u.notes : ''}`;
+  }).catch(() => {});
   showTab('dash');
 }
 boot();

@@ -16,9 +16,11 @@
     "@capacitor/core": "^7.4.0",
     "@capacitor/local-notifications": "^7.0.0",
     "@capacitor/preferences": "^7.0.0",
+    "@capgo/capacitor-native-biometric": "^7.6.0",
     "@solana/web3.js": "^1.98.0",
     "bs58": "^6.0.0",
-    "buffer": "^6.0.3"
+    "buffer": "^6.0.3",
+    "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",

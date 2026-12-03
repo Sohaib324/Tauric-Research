@@ -8,6 +8,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.RIT_KEYSTORE_B64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,19 +23,43 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
-      - name: Gradle assembleDebug
+
+      - name: Release build (signed with the RIT key)
+        if: env.HAS_KEY == 'true'
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
-      - run: cp android/app/build/outputs/apk/debug/app-debug.apk RIT.apk
+        env:
+          RIT_KEYSTORE_PASSWORD: ${{ secrets.RIT_KEYSTORE_PASSWORD }}
+        run: |
+          echo "${{ secrets.RIT_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/rit.jks"
+          export RIT_KEYSTORE_PATH="$RUNNER_TEMP/rit.jks"
+          chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../RIT.apk
+
+      - name: Debug build (no signing key set)
+        if: env.HAS_KEY != 'true'
+        working-directory: android
+        run: |
+          chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../RIT.apk
+
+      - name: version.json
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%s | head -c 120 | sed 's/"/\\"/g')
+          printf '{"versionCode": %d, "versionName": "1.1.%s", "signed": %s, "notes": "%s", "url": "https://github.com/%s/raw/rit-apk/RIT.apk"}\n' $((100 + GITHUB_RUN_NUMBER)) "$GITHUB_RUN_NUMBER" "$HAS_KEY" "$COMMIT_MSG" "$GITHUB_REPOSITORY" > version.json
+          cat version.json
+
       - uses: actions/upload-artifact@v4
         with:
           name: RIT-apk
-          path: RIT.apk
+          path: |
+            RIT.apk
+            version.json
+
       - name: Publish APK to the rit-apk branch
         run: |
-          mkdir out && cp RIT.apk out/ && cd out
+          mkdir out && cp RIT.apk version.json out/ && cd out
           git init -q -b rit-apk
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add RIT.apk && git commit -qm "RIT.apk from ${GITHUB_SHA::7}"
+          git add RIT.apk version.json && git commit -qm "RIT.apk 1.1.${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" rit-apk

@@ -44,7 +44,10 @@ function drawChart(hist) {
 }
 
 export function render(s) {
-  if (s.paused) $('conn').textContent = s.killed ? '⛔ KILL SWITCH ON · no new trades' : '⏸ PAUSED · no new entries'; else $('conn').textContent = '';
+  if (s.killed) $('conn').textContent = '⛔ KILL SWITCH ON · no new trades';
+  else if (s.cooldown) $('conn').textContent = `⏳ COOLDOWN after losses · ${Math.ceil((s.cooldownUntil - Date.now()) / 60000)} min left (Resume to skip)`;
+  else if (s.paused) $('conn').textContent = '⏸ PAUSED · no new entries';
+  else $('conn').textContent = '';
   tween('equity', s.equityUsd, v => usd(v));
   tween('pnl', s.pnlUsd, v => usd(v, true));
   $('pnl').className = 'pnl glow ' + (s.pnlUsd >= 0 ? 'green' : 'red');
@@ -87,7 +90,7 @@ export function render(s) {
   }
   $('feed').innerHTML = s.logs.slice(-11).map(l => `<div><span class="t">${new Date(l.t).toLocaleTimeString([], { hour12: false })}</span> <b class="r-${esc(l.role)}">${esc(l.role.padEnd(7))}</b> ${esc(l.msg)}</div>`).join('');
   $('posCount').textContent = s.positions.length;
-  $('positions').innerHTML = s.positions.length ? s.positions.map(p => `<div class="pos"><span><b>$${esc(p.symbol)}</b> <span class="dim">${p.solIn.toFixed(3)} SOL${p.trailArmed ? ' · trail' : ''}</span></span><span class="${p.pnlPct >= 0 ? 'green' : 'red'}">${p.pnlPct >= 0 ? '+' : ''}${p.pnlPct.toFixed(1)}% ${usd(p.pnlUsd, true)}</span><button class="xbtn" data-close="${esc(p.id)}">SELL</button></div>`).join('') : '<div class="small dim" style="padding:6px 0">no open positions</div>';
+  $('positions').innerHTML = s.positions.length ? s.positions.map(p => `<div class="pos"><span><b>$${esc(p.symbol)}</b> <span class="dim">${p.solIn.toFixed(3)} SOL${p.tp1Done ? ' · ½ sold' : ''}${p.trailArmed ? ' · trail' : ''}</span></span><span class="${p.pnlPct >= 0 ? 'green' : 'red'}">${p.pnlPct >= 0 ? '+' : ''}${p.pnlPct.toFixed(1)}% ${usd(p.pnlUsd, true)}</span><button class="xbtn" data-close="${esc(p.id)}">SELL</button></div>`).join('') : '<div class="small dim" style="padding:6px 0">no open positions</div>';
   $('tape').textContent = s.closed.length ? s.closed.slice(0, 12).map(c => `$${c.symbol} ${c.pnlPct >= 0 ? '+' : ''}${c.pnlPct.toFixed(1)}% (${usd(c.pnlUsd, true)})`).join('   ·   ') : 'no closed trades yet';
   $('closedList').innerHTML = s.closed.length ? s.closed.map(c => `<div class="pos" style="grid-template-columns:1fr auto"><span><b>$${esc(c.symbol)}</b> <span class="dim">${hhmm(c.closedAt)} · ${esc(c.reason)}</span></span><span class="${c.pnlUsd >= 0 ? 'green' : 'red'}">${c.pnlPct >= 0 ? '+' : ''}${c.pnlPct.toFixed(1)}% ${usd(c.pnlUsd, true)}</span></div>`).join('') : '<span class="dim">none yet</span>';
   $('resetBtn').style.display = s.mode === 'live' ? 'none' : '';
@@ -105,4 +108,36 @@ export function toastUI(t) {
   d.innerHTML = `<div style="width:22px;height:22px;flex:none">${LOGO}</div><div><div class="tiny">RIT</div>${esc(t.msg)}</div>`;
   $('toasts').prepend(d);
   setTimeout(() => d.remove(), 4500);
+}
+
+const sa = a => `${a.slice(0, 4)}…${a.slice(-4)}`;
+
+export function renderWallets(list, bl) {
+  $('wList').innerHTML = list.length ? list.map(w => `
+    <div class="pos" style="grid-template-columns:1fr auto auto">
+      <span><b class="${w.disabled ? 'dim' : ''}">${sa(w.wallet)}</b><br><span class="dim">${w.trades} trades · ${w.winRate.toFixed(0)}% win · <span class="${w.pnlSol >= 0 ? 'green' : 'red'}">${w.pnlSol >= 0 ? '+' : ''}${w.pnlSol.toFixed(3)} SOL</span>${w.disabled ? ` · <span class="red">OFF: ${esc(w.reason)}</span>` : ''}</span></span>
+      <button class="xbtn" style="border-color:#56f0ff;color:#56f0ff" data-analyze="${esc(w.wallet)}">CHECK</button>
+      <button class="xbtn" style="${w.disabled ? 'border-color:#39ff9f;color:#39ff9f' : ''}" data-wtoggle="${esc(w.wallet)}">${w.disabled ? 'ON' : 'OFF'}</button>
+    </div>`).join('') : '<div class="note">Add wallets above, then Save.</div>';
+  $('blCount').textContent = `${bl.mints} tokens · ${bl.devs} developers`;
+}
+
+export function renderAnalysis(r, alreadyAdded) {
+  const col = r.verdict === 'good to copy' ? 'green' : r.verdict.startsWith('maybe') ? 'amber' : 'red';
+  const f = n => `${n >= 0 ? '+' : ''}${n.toFixed(0)}%`;
+  $('aOut').innerHTML = `
+    <div class="big ${col}" style="font-size:17px">${esc(r.verdict.toUpperCase())}</div>
+    <div class="kv" style="font-size:10px">
+      <div>CLOSED TRADES<b>${r.closed} <span class="dim">/ ${r.tokens}</span></b></div>
+      <div>WIN RATE<b class="${r.winRate >= 50 ? 'green' : 'red'}">${r.winRate.toFixed(0)}%</b></div>
+      <div>PNL (CLOSED)<b class="${r.pnlSol >= 0 ? 'green' : 'red'}">${r.pnlSol >= 0 ? '+' : ''}${r.pnlSol.toFixed(2)} SOL</b></div>
+      <div>AVG HOLD<b>${r.avgHoldMin < 60 ? r.avgHoldMin.toFixed(1) + ' min' : (r.avgHoldMin / 60).toFixed(1) + ' h'}</b></div>
+      <div>MEDIAN TRADE<b>${f(r.medianRetPct)}</b></div>
+      <div>BEST / WORST<b><span class="green">${f(r.best)}</span> / <span class="red">${f(r.worst)}</span></b></div>
+      <div>TOKENS / DAY<b>${r.perDay.toFixed(1)}</b></div>
+      <div>&lt;1 MIN FLIPS<b>${r.fastFlips}</b></div>
+    </div>
+    ${r.notes.length ? `<ul class="checks">${r.notes.map(n => `<li class="bad">${esc(n)}</li>`).join('')}</ul>` : ''}
+    <div class="note">Based on the wallet's last ${r.txs} transactions. Past results do not guarantee future ones, and copying adds delay.</div>
+    ${alreadyAdded ? '' : '<button class="btn green" data-act="addAnalyzed">＋ Add to copy list</button>'}`;
 }

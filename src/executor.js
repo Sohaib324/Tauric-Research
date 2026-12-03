@@ -26,13 +26,15 @@ export class PaperExecutor {
     return { ok: true, sig: `paper-${Date.now().toString(36)}`, tokenAmountUi: tokens, solSpent: solAmount + PAPER_FEE_SOL, fillPriceSol: fill };
   }
 
-  async sell(pos) {
+  async sell(pos, fraction = 1) {
     const price = await this.getPriceSol(pos.mint);
     if (!(price > 0)) return { ok: false, error: 'no price' };
+    const f = Math.min(1, Math.max(0, fraction));
+    const tokens = pos.tokenAmountUi * f;
     const fill = price * (1 - PAPER_IMPACT);
-    const sol = Math.max(0, pos.tokenAmountUi * fill - PAPER_FEE_SOL);
+    const sol = Math.max(0, tokens * fill - PAPER_FEE_SOL);
     this.sol += sol;
-    return { ok: true, sig: `paper-${Date.now().toString(36)}`, solReceived: sol, fillPriceSol: fill };
+    return { ok: true, sig: `paper-${Date.now().toString(36)}`, solReceived: sol, fillPriceSol: fill, remainingUi: pos.tokenAmountUi - tokens };
   }
 }
 
@@ -64,21 +66,42 @@ export class LiveExecutor {
   }
 
   async swap(quoteResponse) {
+    const jito = config.execMode === 'jito';
     const body = {
       quoteResponse,
       userPublicKey: this.address,
       wrapAndUnwrapSol: true,
       dynamicComputeUnitLimit: true,
-      prioritizationFeeLamports: this.priorityFee(),
+      prioritizationFeeLamports: jito ? { jitoTipLamports: Math.max(1000, Math.floor(config.jitoTipLamports)) } : this.priorityFee(),
     };
     const r = await fetchJson(`${config.jupiterApi}/swap`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, { timeoutMs: 15000, retries: 1 });
     if (!r?.swapTransaction) throw new Error(`swap build failed: ${JSON.stringify(r).slice(0, 200)}`);
     const tx = VersionedTransaction.deserialize(Buffer.from(r.swapTransaction, 'base64'));
     tx.sign([this.kp]);
-    const sig = await this.conn.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 3 });
+    const raw = tx.serialize();
+    let sig = null;
+    if (jito) {
+      try { sig = await this.sendJito(raw); }
+      catch (e) { this.lastJitoError = e.message; }
+    }
+    if (!sig) sig = await this.conn.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 3 });
     const conf = await this.conn.confirmTransaction({ signature: sig, blockhash: tx.message.recentBlockhash, lastValidBlockHeight: r.lastValidBlockHeight }, 'confirmed');
     if (conf.value.err) throw Object.assign(new Error(`tx failed on-chain: ${JSON.stringify(conf.value.err)}`), { sig });
     return sig;
+  }
+
+  /**
+   * Sends through Jito's block engine as a bundle only (not visible in the public mempool,
+   * so it cannot be sandwiched). The Jito tip is already inside the transaction from Jupiter.
+   */
+  async sendJito(raw) {
+    const url = config.jitoUrl + (config.jitoUrl.includes('?') ? '&' : '?') + 'bundleOnly=true';
+    const r = await fetchJson(url, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'sendTransaction', params: [Buffer.from(raw).toString('base64'), { encoding: 'base64' }] }),
+    }, { timeoutMs: 8000, retries: 1 });
+    if (!r?.result) throw new Error(`jito: ${JSON.stringify(r?.error || r).slice(0, 120)}`);
+    return r.result;
   }
 
   /** Actual token & SOL change for our wallet in a confirmed tx. */
@@ -125,17 +148,22 @@ export class LiveExecutor {
   }
 
   /** Sells the full balance. Retries with wider slippage — exits must go through. */
-  async sell(pos) {
+  async sell(pos, fraction = 1) {
     let lastErr;
+    const f = Math.min(1, Math.max(0, fraction));
     for (const slip of [config.slippageBps, config.slippageBps * 2, Math.min(config.slippageBps * 4, 4900)]) {
       try {
         const bal = await this.tokenBalanceRaw(pos.mint);
-        if (bal.raw === 0n) return { ok: true, sig: 'none', solReceived: 0, note: 'no balance' };
-        const q = await this.quote(pos.mint, SOL_MINT, bal.raw.toString(), slip);
+        if (bal.raw === 0n) return { ok: true, sig: 'none', solReceived: 0, note: 'no balance', remainingUi: 0 };
+        const amount = f >= 0.999 ? bal.raw : (bal.raw * BigInt(Math.round(f * 1e6))) / 1000000n;
+        if (amount === 0n) return { ok: false, error: 'amount too small' };
+        const q = await this.quote(pos.mint, SOL_MINT, amount.toString(), slip);
         const sig = await this.swap(q);
         const d = await this.readDeltas(sig, pos.mint);
         const solReceived = d ? d.sol : Number(q.outAmount) / LAMPORTS_PER_SOL;
-        return { ok: true, sig, solReceived, fillPriceSol: bal.ui > 0 ? solReceived / bal.ui : 0 };
+        const soldUi = bal.decimals != null ? Number(amount) / 10 ** bal.decimals : bal.ui * f;
+        const remainingUi = f >= 0.999 ? 0 : Math.max(0, bal.ui - soldUi);
+        return { ok: true, sig, solReceived, fillPriceSol: soldUi > 0 ? solReceived / soldUi : 0, remainingUi };
       } catch (e) {
         lastErr = e;
         await sleep(1500);

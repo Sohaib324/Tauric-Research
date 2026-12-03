@@ -5,6 +5,7 @@ import bs58 from 'bs58';
 import { Preferences } from '@capacitor/preferences';
 
 const KEY = 'rit.vault.v1';
+const OWNER_KEY = 'rit.owner.v1';
 const ITER = 210_000;
 const enc = new TextEncoder();
 
@@ -20,7 +21,7 @@ export async function getVaultInfo() {
   const { value } = await Preferences.get({ key: KEY });
   if (!value) return null;
   const v = JSON.parse(value);
-  return { address: v.pub, owner: v.owner || '', createdAt: v.createdAt, imported: !!v.imported };
+  return { address: v.pub, owner: (await getOwner()) || v.owner || '', createdAt: v.createdAt, imported: !!v.imported };
 }
 
 export function parseSecret(input) {
@@ -58,13 +59,14 @@ export async function unlockVault(pin) {
   return kp;
 }
 
+/** The owner's main wallet (Phantom). Withdrawals can only go here. */
 export async function setOwner(address) {
-  const { value } = await Preferences.get({ key: KEY });
-  if (!value) throw new Error('create the bot wallet first');
   new PublicKey(address); // validates
-  const v = JSON.parse(value);
-  v.owner = address;
-  await Preferences.set({ key: KEY, value: JSON.stringify(v) });
+  await Preferences.set({ key: OWNER_KEY, value: address });
+}
+export async function getOwner() {
+  const { value } = await Preferences.get({ key: OWNER_KEY });
+  return value || '';
 }
 
 export async function deleteVault() { await Preferences.remove({ key: KEY }); }

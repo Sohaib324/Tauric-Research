@@ -1,6 +1,69 @@
 // Real market data: DexScreener (prices, liquidity, volume), RugCheck (holder / LP / authority risk)
+import { Connection, PublicKey, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { config, SOL_MINT } from './config.js';
 import { fetchJson, rateLimiter } from './util.js';
+
+const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+const jupLimit = rateLimiter(50, 60_000);   // lite-api free tier
+let _conn = null;
+function conn() {
+  if (!_conn || _conn.rpcEndpoint !== config.rpcUrl) _conn = new Connection(config.rpcUrl, 'confirmed');
+  return _conn;
+}
+
+/** Jupiter quote (raw amounts). Throws when there is no route. */
+export async function jupiterQuote(inputMint, outputMint, amountRaw, slippageBps = config.slippageBps) {
+  await jupLimit();
+  const q = new URLSearchParams({ inputMint, outputMint, amount: String(amountRaw), slippageBps: String(slippageBps), restrictIntermediateTokens: 'true' });
+  const r = await fetchJson(`${config.jupiterApi}/quote?${q}`, {}, { timeoutMs: 10000, retries: 1 });
+  if (!r || r.error || !r.outAmount || r.outAmount === '0') throw new Error(r?.error || 'no route');
+  return r;
+}
+
+/** Mint account facts: decimals, token program, Token-2022 extensions. */
+export async function getMintInfo(mint) {
+  const acc = await conn().getParsedAccountInfo(new PublicKey(mint), 'confirmed');
+  const v = acc.value;
+  if (!v) throw new Error('mint not found');
+  const info = v.data?.parsed?.info || {};
+  const program = v.owner?.toBase58?.() === TOKEN_2022 ? 'token2022' : 'spl';
+  const exts = info.extensions || [];
+  const find = name => exts.find(e => e.extension === name);
+  const fee = find('transferFeeConfig');
+  const das = find('defaultAccountState');
+  return {
+    decimals: Number(info.decimals ?? 0),
+    program,
+    transferFeeBps: Number(fee?.state?.newerTransferFee?.transferFeeBasisPoints ?? fee?.state?.olderTransferFee?.transferFeeBasisPoints ?? 0),
+    permanentDelegate: !!find('permanentDelegate'),
+    nonTransferable: !!find('nonTransferable'),
+    transferHook: !!find('transferHook')?.state?.programId,
+    defaultFrozen: das?.state?.accountState === 'frozen',
+    mintAuthority: info.mintAuthority ?? null,
+    freezeAuthority: info.freezeAuthority ?? null,
+  };
+}
+
+/**
+ * Honeypot test: quote a buy of `sizeSol`, then quote selling exactly what that buy returns.
+ * If no sell route exists, or the round trip loses too much, the token is a trap.
+ */
+export async function honeypotCheck(mint, sizeSol) {
+  const lamports = Math.max(1, Math.floor(sizeSol * LAMPORTS_PER_SOL));
+  let buyQ;
+  try { buyQ = await jupiterQuote(SOL_MINT, mint, lamports); }
+  catch (e) { return { buyRoute: false, sellRoute: false, error: `buy: ${e.message}` }; }
+  let sellQ;
+  try { sellQ = await jupiterQuote(mint, SOL_MINT, buyQ.outAmount); }
+  catch (e) { return { buyRoute: true, sellRoute: false, error: `sell: ${e.message}`, priceImpactPct: Number(buyQ.priceImpactPct || 0) * 100 }; }
+  return {
+    buyRoute: true,
+    sellRoute: true,
+    roundTripLossPct: (1 - Number(sellQ.outAmount) / lamports) * 100,
+    priceImpactPct: Number(buyQ.priceImpactPct || 0) * 100,
+    route: (buyQ.routePlan || []).map(r => r.swapInfo?.label).filter(Boolean).join(' › '),
+  };
+}
 
 const dexLimit = rateLimiter(250, 60_000);   // DexScreener allows ~300/min on token endpoints
 const rugLimit = rateLimiter(30, 60_000);
@@ -85,7 +148,7 @@ export async function getRugReport(mint) {
  * Runs every rug-guard check. Unknown data FAILS the check (fail-closed).
  * @returns {{passed:boolean, checks:Array<{key,label,ok,value}>, score:number|null}}
  */
-export function evaluateSafety(info, rug, { smartStillHolds = true } = {}) {
+export function evaluateSafety(info, rug, { smartStillHolds = true, hp = null, mintInfo = null } = {}) {
   const c = config;
   const checks = [];
   const add = (key, label, ok, value) => checks.push({ key, label, ok: !!ok, value });
@@ -125,6 +188,19 @@ export function evaluateSafety(info, rug, { smartStillHolds = true } = {}) {
   add('pump', `not +${c.max1hChangePct}% in 1h`, info && info.change1h < c.max1hChangePct, info ? `${info.change1h.toFixed(0)}%` : 'unknown');
   add('score', 'rugcheck score ok', score != null && score <= c.maxRugScore, score == null ? 'unknown' : String(score));
   add('holds', 'smart wallet still holds', smartStillHolds, smartStillHolds ? 'yes' : 'sold');
+
+  if (c.honeypotCheck) {
+    add('sell', 'can sell (honeypot test)', hp?.sellRoute === true, hp ? (hp.sellRoute ? 'route ok' : hp.error || 'no route') : 'unknown');
+    add('rt', `round-trip loss < ${c.maxRoundTripLossPct}%`, hp?.sellRoute && hp.roundTripLossPct < c.maxRoundTripLossPct, hp?.roundTripLossPct != null ? `${hp.roundTripLossPct.toFixed(1)}%` : 'unknown');
+    add('impact', `price impact < ${c.maxPriceImpactPct}%`, hp?.priceImpactPct != null && hp.priceImpactPct < c.maxPriceImpactPct, hp?.priceImpactPct != null ? `${hp.priceImpactPct.toFixed(2)}%` : 'unknown');
+  }
+  if (mintInfo) {
+    add('tax', c.maxTransferFeeBps > 0 ? `transfer tax ≤ ${c.maxTransferFeeBps / 100}%` : 'no transfer tax', mintInfo.transferFeeBps <= c.maxTransferFeeBps, `${(mintInfo.transferFeeBps / 100).toFixed(2)}%`);
+    const bad = [mintInfo.permanentDelegate && 'permanent delegate', mintInfo.nonTransferable && 'non-transferable', mintInfo.transferHook && 'transfer hook', mintInfo.defaultFrozen && 'frozen by default'].filter(Boolean);
+    add('ext', 'no dangerous token-2022 extensions', bad.length === 0, bad.length ? bad.join(', ') : mintInfo.program);
+  } else if (c.honeypotCheck) {
+    add('tax', 'token program checked', false, 'unknown');
+  }
 
   return { passed: checks.every(x => x.ok), checks, score };
 }

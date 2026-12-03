@@ -18,6 +18,8 @@ export const DEFAULTS = {
 
   startingSol: 2,
   tradeSizeSol: 0.05,
+  sizeStepPct: 50,                   // +50% size per extra confirming smart wallet
+  maxTradeSizeSol: 0.15,
   maxOpenPositions: 2,
   dailyLossLimitSol: 0.25,
   minSolReserve: 0.03,
@@ -28,8 +30,22 @@ export const DEFAULTS = {
   trailActivatePct: 40,
   trailPct: 15,
   takeProfitPct: 0,
+  tp1Pct: 100,                       // partial take-profit at +100% (2x)
+  tp1SellPct: 50,                    // sell this % of the position there
   maxHoldMin: 90,
   exitWhenSmartSells: true,
+
+  lossStreakPause: 3,                // pause after this many losses in a row
+  cooldownMin: 30,
+  autoBlacklist: true,               // block tokens / devs that rugged us
+  autoDisableWallets: true,
+  scoreMinTrades: 5,
+  scoreMinWinRate: 35,
+  scoreMaxLossSol: 0.2,
+
+  execMode: 'jito',                  // jito | rpc
+  jitoTipLamports: 100000,           // 0.0001 SOL tip to Jito validators
+  jitoUrl: 'https://mainnet.block-engine.jito.wtf/api/v1/transactions',
 
   minLiquidityUsd: 15000,
   maxDevPct: 5,
@@ -39,10 +55,16 @@ export const DEFAULTS = {
   requireMintRevoked: true,
   requireFreezeRevoked: true,
   maxRugScore: 30,
+  honeypotCheck: true,
+  maxRoundTripLossPct: 12,
+  maxPriceImpactPct: 8,
+  maxTransferFeeBps: 0,
 
   keepAwake: true,
   runInBackground: true,
   notifications: true,
+  telegramToken: '',
+  telegramChatId: '',
 };
 
 const KEY = 'rit.settings.v1';
@@ -72,7 +94,7 @@ export function validateConfig(hasWallet) {
 }
 
 export function publicConfig() {
-  const { rpcUrl, ...rest } = config;
+  const { rpcUrl, telegramToken, wsUrl, ...rest } = config;
   let rpcHost = 'invalid';
   try { rpcHost = new URL(rpcUrl).host; } catch { /* */ }
   return { ...rest, rpcHost };

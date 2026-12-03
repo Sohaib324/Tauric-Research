@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="theme-color" content="#0c0610">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: wss:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: wss: ws:">
 <title>RIT</title>
 <style>
 :root{
@@ -149,7 +149,7 @@ body{padding:calc(env(safe-area-inset-top) + 8px) 8px 140px}
 .addr{font-size:11px;word-break:break-all;background:#120714;border:1px dashed #ff2fa877;border-radius:8px;padding:8px;margin-top:6px}
 .big{font-size:24px;font-weight:800;margin-top:4px}
 label.f{display:block;font-size:10px;color:var(--dim);margin-top:9px;text-transform:uppercase;letter-spacing:.06em}
-input.i,textarea.i{width:100%;margin-top:3px;background:#120714;border:1px solid #ff2fa877;border-radius:8px;color:var(--text);padding:9px;font-family:var(--mono);font-size:13px}
+input.i,textarea.i,select.i{width:100%;margin-top:3px;background:#120714;border:1px solid #ff2fa877;border-radius:8px;color:var(--text);padding:9px;font-family:var(--mono);font-size:13px}
 textarea.i{min-height:84px;font-size:11px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 .sw{display:flex;align-items:center;justify-content:space-between;font-size:12px;padding:8px 0;border-bottom:1px dashed #ff2fa833}
@@ -195,6 +195,10 @@ h4{font-size:12px;letter-spacing:.1em;color:var(--pink);margin-bottom:4px}
     </div>
     <div class="ticker"><span id="ticker">bot stopped · press START</span></div>
     <div class="conn" id="conn"></div>
+  </div>
+
+  <div class="card" id="updBar" style="display:none;border-color:#39ff9f">
+    <div class="row between"><span class="small green" id="updTxt">update available</span><button class="xbtn" style="border-color:#39ff9f;color:#39ff9f" data-act="update">UPDATE</button></div>
   </div>
 
   <!-- ================= DASHBOARD ================= -->
@@ -312,8 +316,10 @@ h4{font-size:12px;letter-spacing:.1em;color:var(--pink);margin-bottom:4px}
         <div class="note">Opens Phantom (or Solflare) with the bot wallet as receiver. You approve the transfer in Phantom.</div>
       </div>
       <div class="card" style="margin-top:8px">
-        <h4>WITHDRAW TO MY WALLET</h4>
-        <label class="f">My Phantom address</label>
+        <h4>MY PHANTOM WALLET</h4>
+        <div class="note" id="wOwnerTag">not connected</div>
+        <button class="btn green" data-act="phantomConnect">👻 Connect Phantom</button>
+        <label class="f">or paste the address</label>
         <input class="i" id="wOwner" placeholder="paste your Phantom address" autocomplete="off" autocapitalize="off" spellcheck="false">
         <div class="two"><button class="btn alt" data-act="pasteOwner">Paste</button><button class="btn alt" data-act="saveOwner">Save</button></div>
         <button class="btn" data-act="withdraw">↑ Withdraw SOL</button>
@@ -322,6 +328,7 @@ h4{font-size:12px;letter-spacing:.1em;color:var(--pink);margin-bottom:4px}
         <h4>SECURITY</h4>
         <button class="btn alt" data-act="backup">🔑 Backup private key</button>
         <div id="wSecretBox" style="display:none"><div class="secret" id="wSecret"></div><button class="btn alt" data-act="copySecret">Copy key</button><div class="note">Write it down offline. Hidden again in 60 s.</div></div>
+        <button class="btn alt" id="bioBtn" data-act="bioToggle">☝ Turn on fingerprint unlock</button>
         <button class="btn alt" data-act="lock">🔒 Lock wallet</button>
         <button class="btn danger" data-act="remove">Delete wallet from phone</button>
       </div>
@@ -347,18 +354,54 @@ h4{font-size:12px;letter-spacing:.1em;color:var(--pink);margin-bottom:4px}
         <div><label class="f">Window (sec)</label><input class="i" id="s_confluenceWindowSec" type="number"></div>
       </div>
       <label class="f">Poll every (sec)</label><input class="i" id="s_walletPollSec" type="number">
+      <div class="sw">Real-time websocket stream <input type="checkbox" id="s_useWebsocket"></div>
+      <label class="f">Websocket URL (optional, wss://)</label><input class="i" id="s_wsUrl" placeholder="auto from RPC URL" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>WALLET SCORES</h4>
+      <div id="wList"></div>
+      <div class="sw">Auto switch off losing wallets <input type="checkbox" id="s_autoDisableWallets"></div>
+      <div class="two">
+        <div><label class="f">After trades</label><input class="i" id="s_scoreMinTrades" type="number"></div>
+        <div><label class="f">Min win rate %</label><input class="i" id="s_scoreMinWinRate" type="number"></div>
+      </div>
+      <label class="f">Or max loss per wallet (SOL)</label><input class="i" id="s_scoreMaxLossSol" type="number" step="0.01">
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>CHECK A WALLET BEFORE COPYING</h4>
+      <input class="i" id="aAddr" placeholder="wallet address" autocapitalize="off" spellcheck="false">
+      <div class="two">
+        <div><label class="f">Transactions to read</label><input class="i" id="aLimit" type="number" value="200"></div>
+        <div><button class="btn" style="margin-top:22px" data-act="analyze">Analyze</button></div>
+      </div>
+      <div id="aOut"></div>
     </div>
     <div class="card" style="margin-top:8px">
       <h4>SIZE &amp; RISK</h4>
       <div class="two">
-        <div><label class="f">Trade size (SOL)</label><input class="i" id="s_tradeSizeSol" type="number" step="0.01"></div>
+        <div><label class="f">Base trade size (SOL)</label><input class="i" id="s_tradeSizeSol" type="number" step="0.01"></div>
+        <div><label class="f">Max trade size (SOL)</label><input class="i" id="s_maxTradeSizeSol" type="number" step="0.01"></div>
+        <div><label class="f">+% size per extra wallet</label><input class="i" id="s_sizeStepPct" type="number"></div>
         <div><label class="f">Max open</label><input class="i" id="s_maxOpenPositions" type="number"></div>
         <div><label class="f">Daily loss limit (SOL)</label><input class="i" id="s_dailyLossLimitSol" type="number" step="0.01"></div>
         <div><label class="f">Keep in reserve (SOL)</label><input class="i" id="s_minSolReserve" type="number" step="0.01"></div>
         <div><label class="f">Slippage (bps)</label><input class="i" id="s_slippageBps" type="number"></div>
         <div><label class="f">Paper start (SOL)</label><input class="i" id="s_startingSol" type="number" step="0.1"></div>
       </div>
-      <label class="f">Priority fee (lamports or auto)</label><input class="i" id="s_priorityFee">
+      <div class="two">
+        <div><label class="f">Pause after losses in a row</label><input class="i" id="s_lossStreakPause" type="number"></div>
+        <div><label class="f">Cooldown (min)</label><input class="i" id="s_cooldownMin" type="number"></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>EXECUTION</h4>
+      <label class="f">Send trades via</label>
+      <select class="i" id="s_execMode"><option value="jito">Jito (MEV protected, faster)</option><option value="rpc">Normal RPC</option></select>
+      <div class="two">
+        <div><label class="f">Jito tip (lamports)</label><input class="i" id="s_jitoTipLamports" type="number"></div>
+        <div><label class="f">Priority fee (RPC mode)</label><input class="i" id="s_priorityFee"></div>
+      </div>
+      <div class="note">100000 lamports = 0.0001 SOL per trade. Higher tip lands faster in busy markets.</div>
     </div>
     <div class="card" style="margin-top:8px">
       <h4>EXITS</h4>
@@ -367,6 +410,10 @@ h4{font-size:12px;letter-spacing:.1em;color:var(--pink);margin-bottom:4px}
         <div><label class="f">Take-profit % (0=off)</label><input class="i" id="s_takeProfitPct" type="number"></div>
         <div><label class="f">Trail arms at +%</label><input class="i" id="s_trailActivatePct" type="number"></div>
         <div><label class="f">Trail distance %</label><input class="i" id="s_trailPct" type="number"></div>
+      </div>
+      <div class="two">
+        <div><label class="f">Partial TP at +%</label><input class="i" id="s_tp1Pct" type="number"></div>
+        <div><label class="f">Sell % there</label><input class="i" id="s_tp1SellPct" type="number"></div>
       </div>
       <label class="f">Time stop (min)</label><input class="i" id="s_maxHoldMin" type="number">
       <div class="sw">Exit when smart wallet sells <input type="checkbox" id="s_exitWhenSmartSells"></div>
@@ -383,15 +430,30 @@ h4{font-size:12px;letter-spacing:.1em;color:var(--pink);margin-bottom:4px}
       <div class="sw">Require LP locked <input type="checkbox" id="s_requireLpLocked"></div>
       <div class="sw">Require mint revoked <input type="checkbox" id="s_requireMintRevoked"></div>
       <div class="sw">Require freeze revoked <input type="checkbox" id="s_requireFreezeRevoked"></div>
+      <div class="sw">Honeypot test (can I sell?) <input type="checkbox" id="s_honeypotCheck"></div>
+      <div class="two">
+        <div><label class="f">Max round-trip loss %</label><input class="i" id="s_maxRoundTripLossPct" type="number"></div>
+        <div><label class="f">Max price impact %</label><input class="i" id="s_maxPriceImpactPct" type="number"></div>
+      </div>
+      <label class="f">Max transfer tax (bps, 0 = none)</label><input class="i" id="s_maxTransferFeeBps" type="number">
+      <div class="sw">Auto blacklist rugged tokens / devs <input type="checkbox" id="s_autoBlacklist"></div>
+      <div class="row between"><span class="note" id="blCount">0 tokens · 0 developers</span><button class="xbtn" data-act="clearBlacklist">CLEAR</button></div>
+    </div>
+    <div class="card" style="margin-top:8px">
+      <h4>TELEGRAM ALERTS</h4>
+      <label class="f">Bot token (from @BotFather)</label><input class="i" id="s_telegramToken" type="password" autocapitalize="off" spellcheck="false">
+      <label class="f">Chat id (from @userinfobot)</label><input class="i" id="s_telegramChatId" autocapitalize="off" spellcheck="false">
+      <button class="btn alt" data-act="testTelegram">Send test message</button>
     </div>
     <div class="card" style="margin-top:8px">
       <h4>APP</h4>
       <label class="f">RPC URL (Helius / QuickNode recommended)</label><input class="i" id="s_rpcUrl" autocapitalize="off" spellcheck="false">
+      <div class="sw">Keep running in background <input type="checkbox" id="s_runInBackground"></div>
       <div class="sw">Keep screen on while bot runs <input type="checkbox" id="s_keepAwake"></div>
       <div class="sw">Trade notifications <input type="checkbox" id="s_notifications"></div>
       <button class="btn green" data-act="saveSettings">Save settings</button>
       <button class="btn alt" data-act="resetSettings">Restore defaults</button>
-      <div class="note">RIT v1.0 · The bot only trades while the app is open. Android may pause it in the background.</div>
+      <div class="note" id="verNote">RIT · background mode keeps trading with the screen off (a "RIT bot running" notification stays visible).</div>
     </div>
   </div>
 </div>

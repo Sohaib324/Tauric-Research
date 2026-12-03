@@ -3,6 +3,7 @@ import { EventEmitter } from './emitter.js';
 import { config } from './config.js';
 import { evaluateSafety } from './market.js';
 import { shortAddr, todayKey, fmtPct, sleep } from './util.js';
+import { scores, blacklist } from './store.js';
 
 const MAX_LOGS = 250;
 
@@ -40,6 +41,8 @@ export class Engine extends EventEmitter {
     this.paused = false;
     this.killed = false;
     this.daily = { date: todayKey(), realizedSol: 0 };
+    this.lossStreak = 0;
+    this.cooldownUntil = 0;
     this.busy = new Set();
     this.lastToast = null;
     this.timers = [];
@@ -109,6 +112,10 @@ export class Engine extends EventEmitter {
     }
 
     // BUY
+    if (scores.isDisabled(ev.wallet)) {
+      this.log('FILTER', `${sym} ignored: ${shortAddr(ev.wallet)} is switched off (${scores.get(ev.wallet).reason})`);
+      return;
+    }
     const now = Date.now();
     let s = this.signals.get(ev.mint);
     if (!s || now - s.last > config.confluenceWindowSec * 1000) {
@@ -117,7 +124,8 @@ export class Engine extends EventEmitter {
     }
     s.wallets.add(ev.wallet);
     s.last = now;
-    this.log('SCOUT', `${sym} ${shortAddr(ev.wallet)} buying · ${Math.abs(ev.solDelta || 0).toFixed(2)} SOL · smart money`);
+    const lag = ev.delayMs != null ? ` · ${(ev.delayMs / 1000).toFixed(1)}s ${ev.via || ''}` : '';
+    this.log('SCOUT', `${sym} ${shortAddr(ev.wallet)} buying · ${Math.abs(ev.solDelta || 0).toFixed(2)} SOL${lag}`);
 
     this.target = { mint: ev.mint, symbol: info?.symbol || '???', imageUrl: info?.imageUrl || '', wallets: s.wallets.size, status: 'ACQUIRING', pnlUsd: 0 };
     if (info) this.intel = { info, checks: this.checksCache.get(ev.mint) || [], smartWallets: s.wallets.size };
@@ -141,12 +149,21 @@ export class Engine extends EventEmitter {
       if (!info) { this.log('FILTER', `${shortAddr(mint)} no market data · SKIP`); return; }
       const sym = `$${info.symbol}`;
 
-      let rug = null;
-      try { rug = await this.provider.getRugReport(mint); } catch (e) { this.log('ANALYST', `${sym} rugcheck unavailable (${e.message.slice(0, 60)})`); }
-      let still = true;
-      try { still = (await Promise.all([...s.wallets].map(w => this.watcher.holds(w, mint)))).some(Boolean); } catch { /* assume yes */ }
+      const bm = blacklist.mint(mint);
+      if (bm) { this.log('FILTER', `${sym} blacklisted (${bm.reason}) · SKIP`); if (this.target?.mint === mint) this.target.status = 'REJECTED'; return; }
 
-      const safety = evaluateSafety(info, rug, { smartStillHolds: still });
+      const size = this.sizeFor(s);
+      const [rug, hp, mintInfo, still] = await Promise.all([
+        this.provider.getRugReport(mint).catch(e => { this.log('ANALYST', `${sym} rugcheck unavailable (${e.message.slice(0, 60)})`); return null; }),
+        config.honeypotCheck && this.provider.honeypotCheck ? this.provider.honeypotCheck(mint, size).catch(e => ({ sellRoute: false, error: e.message })) : null,
+        this.provider.getMintInfo ? this.provider.getMintInfo(mint).catch(() => null) : null,
+        Promise.all([...s.wallets].map(w => this.watcher.holds(w, mint))).then(r => r.some(Boolean)).catch(() => true),
+      ]);
+      const bd = blacklist.dev(rug?.creator);
+      if (bd) { this.log('FILTER', `${sym} developer ${shortAddr(rug.creator)} blacklisted (${bd.reason}) · SKIP`); if (this.target?.mint === mint) this.target.status = 'REJECTED'; return; }
+      if (hp && !hp.sellRoute) this.log('FILTER', `${sym} HONEYPOT: no sell route (${hp.error || 'unknown'})`);
+
+      const safety = evaluateSafety(info, rug, { smartStillHolds: still, hp, mintInfo });
       this.checksCache.set(mint, safety.checks);
       if (this.checksCache.size > 300) this.checksCache.delete(this.checksCache.keys().next().value);
       this.intel = { info, checks: safety.checks, smartWallets: s.wallets.size };
@@ -158,34 +175,42 @@ export class Engine extends EventEmitter {
       }
       this.log('ANALYST', `${sym} ${safety.checks.length}/${safety.checks.length} safety checks passed`);
 
-      const gate = await this.riskGate();
+      const gate = await this.riskGate(size);
       if (gate) { this.log('FILTER', `${sym} blocked: ${gate}`); return; }
 
-      await this.enter(info, s);
+      await this.enter(info, s, size, rug?.creator || null);
     } finally {
       this.busy.delete(mint);
     }
   }
 
-  async riskGate() {
+  /** Bigger entry when more smart wallets agree. */
+  sizeFor(s) {
+    const extra = Math.max(0, s.wallets.size - config.minSmartWallets);
+    const size = config.tradeSizeSol * (1 + (config.sizeStepPct / 100) * extra);
+    return Math.round(Math.min(Math.max(config.tradeSizeSol, config.maxTradeSizeSol || config.tradeSizeSol), size) * 1e4) / 1e4;
+  }
+
+  async riskGate(size = config.tradeSizeSol) {
     if (this.killed) return 'kill switch on';
     if (this.paused) return 'bot paused';
+    if (Date.now() < this.cooldownUntil) return `cooldown after ${config.lossStreakPause} losses (${Math.ceil((this.cooldownUntil - Date.now()) / 60000)}m left)`;
     this.rollDay();
     if (-this.daily.realizedSol >= config.dailyLossLimitSol) return `daily loss limit ${config.dailyLossLimitSol} SOL reached`;
     const open = this.positions.filter(p => p.status === 'open').length;
     if (open >= config.maxOpenPositions) return `max open positions (${config.maxOpenPositions})`;
     const bal = await this.exec.getSolBalance();
     this.solBalance = bal;
-    if (bal - config.tradeSizeSol < config.minSolReserve) return `not enough SOL (${bal.toFixed(3)}) above reserve ${config.minSolReserve}`;
+    if (bal - size < config.minSolReserve) return `not enough SOL (${bal.toFixed(3)}) above reserve ${config.minSolReserve}`;
     return null;
   }
 
   // ---------------------------------------------------------------- execution
-  async enter(info, s) {
+  async enter(info, s, size, creator) {
     const sym = `$${info.symbol}`;
     if (this.target?.mint === info.mint) this.target.status = 'ENTERING';
-    this.log('SNIPER', `BUY ${config.tradeSizeSol} SOL → ${sym} @ mc $${fmtK(info.mcap)}`);
-    const r = await this.exec.buy(info.mint, config.tradeSizeSol);
+    this.log('SNIPER', `BUY ${size} SOL → ${sym} @ mc $${fmtK(info.mcap)} · ${s.wallets.size} wallet${s.wallets.size > 1 ? 's' : ''}`);
+    const r = await this.exec.buy(info.mint, size);
     if (!r.ok) {
       this.log('ERROR', `${sym} buy failed: ${r.error}${r.sig ? ` (${r.sig})` : ''}`);
       if (this.target?.mint === info.mint) this.target.status = 'FAILED';
@@ -199,12 +224,13 @@ export class Engine extends EventEmitter {
       entryPriceSol: r.fillPriceSol || info.priceSol,
       lastPriceSol: info.priceSol, peakPriceSol: info.priceSol,
       trailArmed: false, status: 'open', copiedFrom: [...s.wallets],
+      realizedSol: 0, tp1Done: false, creator,
     };
     this.positions.push(pos);
     this.provider.pin?.(info.mint);
     this.solBalance = await this.exec.getSolBalance();
     this.log('TRACK', `${sym} position open · ${fmtNum(pos.tokenAmountUi)} tokens · ${r.sig.startsWith('paper') ? 'paper fill' : `tx ${shortAddr(r.sig)}`}`);
-    this.toast(`Bought ${sym} · ${config.tradeSizeSol} SOL`);
+    this.toast(`Bought ${sym} · ${size} SOL`);
     if (this.target?.mint === info.mint) this.target.status = 'LOCKED';
     this.persist();
   }
@@ -226,8 +252,8 @@ export class Engine extends EventEmitter {
       pos.status = 'closed';
       pos.closedAt = Date.now();
       pos.exitSig = r.sig;
-      pos.solOut = r.solReceived;
-      pos.pnlSol = r.solReceived - pos.solIn;
+      pos.solOut = (pos.realizedSol || 0) + r.solReceived;
+      pos.pnlSol = pos.solOut - pos.solIn;
       pos.pnlPct = (pos.pnlSol / pos.solIn) * 100;
       pos.pnlUsd = pos.pnlSol * this.solUsd;
       pos.reason = reason;
@@ -236,6 +262,7 @@ export class Engine extends EventEmitter {
       this.rollDay();
       this.daily.realizedSol += pos.pnlSol;
       this.solBalance = await this.exec.getSolBalance();
+      this.learn(pos);
       const word = pos.pnlSol >= 0 ? 'took profit at' : 'stopped out at';
       this.log('EXIT', `$${pos.symbol} ${word} ${fmtPct(pos.pnlPct)} · ${pos.pnlSol >= 0 ? '+' : ''}${pos.pnlSol.toFixed(4)} SOL ($${pos.pnlUsd.toFixed(2)})`);
       this.toast(`$${pos.symbol} ${word} ${fmtPct(pos.pnlPct)}`, pos.pnlSol >= 0 ? 'win' : 'loss');
@@ -245,6 +272,55 @@ export class Engine extends EventEmitter {
       this.busy.delete(`x${pos.id}`);
     }
   }
+
+  /** After every closed trade: wallet scores, loss-streak cooldown, blacklist. */
+  learn(pos) {
+    for (const off of scores.record(pos.copiedFrom || [], pos.pnlSol)) {
+      this.log('FILTER', `wallet ${shortAddr(off.wallet)} switched off: ${off.reason}`);
+      this.toast(`Wallet ${shortAddr(off.wallet)} switched off (${off.reason})`, 'error');
+    }
+    if (pos.pnlSol < 0) {
+      this.lossStreak += 1;
+      if (config.lossStreakPause > 0 && this.lossStreak >= config.lossStreakPause) {
+        this.cooldownUntil = Date.now() + config.cooldownMin * 60_000;
+        this.log('SYSTEM', `${this.lossStreak} losses in a row · cooldown ${config.cooldownMin} min`);
+        this.toast(`${this.lossStreak} losses in a row · pausing ${config.cooldownMin} min`, 'error');
+        this.lossStreak = 0;
+      }
+    } else this.lossStreak = 0;
+    if (config.autoBlacklist && pos.pnlPct <= -Math.min(config.stopLossPct, 20)) {
+      blacklist.addMint(pos.mint, `${pos.symbol} ${pos.pnlPct.toFixed(0)}%`);
+      if (pos.pnlPct <= -50 && pos.creator) {
+        blacklist.addDev(pos.creator, `rugged $${pos.symbol} ${pos.pnlPct.toFixed(0)}%`);
+        this.log('FILTER', `dev ${shortAddr(pos.creator)} blacklisted after $${pos.symbol} ${pos.pnlPct.toFixed(0)}%`);
+      }
+    }
+  }
+
+  /** Sells part of a position (e.g. half at 2x) and keeps the rest running. */
+  async partialExit(pos, fraction, reason) {
+    if (pos.status !== 'open' || this.busy.has(`x${pos.id}`)) return;
+    this.busy.add(`x${pos.id}`);
+    pos.status = 'closing';
+    try {
+      this.log('EXIT', `$${pos.symbol} ${reason} · selling ${(fraction * 100).toFixed(0)}%`);
+      const r = await this.exec.sell(pos, fraction);
+      pos.status = 'open';
+      if (!r.ok) { this.log('ERROR', `$${pos.symbol} partial sell failed: ${r.error}`); return; }
+      pos.realizedSol = (pos.realizedSol || 0) + r.solReceived;
+      pos.tokenAmountUi = r.remainingUi != null ? r.remainingUi : pos.tokenAmountUi * (1 - fraction);
+      pos.tp1Done = true;
+      this.solBalance = await this.exec.getSolBalance();
+      const back = (pos.realizedSol / pos.solIn) * 100;
+      this.log('EXIT', `$${pos.symbol} took ${r.solReceived.toFixed(4)} SOL off the table · ${back.toFixed(0)}% of cost back`);
+      this.toast(`$${pos.symbol} partial profit · ${r.solReceived.toFixed(3)} SOL`, 'win');
+      this.persist();
+    } finally {
+      this.busy.delete(`x${pos.id}`);
+    }
+  }
+
+  posPnlSol(pos) { return pos.tokenAmountUi * (pos.lastPriceSol || pos.entryPriceSol) + (pos.realizedSol || 0) - pos.solIn; }
 
   posPct(pos) { return pos.entryPriceSol > 0 ? (pos.lastPriceSol / pos.entryPriceSol - 1) * 100 : 0; }
 
@@ -260,7 +336,12 @@ export class Engine extends EventEmitter {
       const pct = this.posPct(pos);
       const fromPeak = (pos.lastPriceSol / pos.peakPriceSol - 1) * 100;
       const peakPct = (pos.peakPriceSol / pos.entryPriceSol - 1) * 100;
-      if (this.target?.mint === pos.mint) this.target.pnlUsd = (pos.tokenAmountUi * pos.lastPriceSol - pos.solIn) * this.solUsd;
+      if (this.target?.mint === pos.mint) this.target.pnlUsd = this.posPnlSol(pos) * this.solUsd;
+
+      if (config.tp1Pct > 0 && !pos.tp1Done && pct >= config.tp1Pct && config.tp1SellPct > 0 && config.tp1SellPct < 100) {
+        await this.partialExit(pos, config.tp1SellPct / 100, `+${config.tp1Pct}% hit`);
+        continue;
+      }
 
       if (!pos.trailArmed && peakPct >= config.trailActivatePct) {
         pos.trailArmed = true;
@@ -314,7 +395,7 @@ export class Engine extends EventEmitter {
   async control(action, arg) {
     switch (action) {
       case 'pause': this.paused = true; this.log('SYSTEM', 'paused: no new entries'); break;
-      case 'resume': this.paused = false; this.killed = false; this.log('SYSTEM', 'resumed'); break;
+      case 'resume': this.paused = false; this.killed = false; this.cooldownUntil = 0; this.lossStreak = 0; this.log('SYSTEM', 'resumed'); break;
       case 'kill':
         this.killed = true; this.paused = true;
         this.log('SYSTEM', 'KILL SWITCH · closing all positions');
@@ -379,7 +460,7 @@ export class Engine extends EventEmitter {
     const recentTokens = [...this.tokenCache.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12)
       .map(i => ({ symbol: i.symbol, change: i.change1h }));
     return {
-      mode: this.mode, wallet: this.exec.address, paused: this.paused, killed: this.killed,
+      mode: this.mode, wallet: this.exec.address, paused: this.paused || Date.now() < this.cooldownUntil, killed: this.killed, cooldown: Date.now() < this.cooldownUntil,
       solUsd: this.solUsd, solBalance: this.solBalance,
       equitySol: eq, equityUsd: eq * this.solUsd,
       startEquitySol: this.startEquity, startedAt: this.startedAt,
@@ -398,12 +479,15 @@ export class Engine extends EventEmitter {
       positions: this.positions.map(p => ({
         id: p.id, symbol: p.symbol, mint: p.mint, status: p.status, openedAt: p.openedAt, trailArmed: p.trailArmed,
         solIn: p.solIn, valueSol: p.tokenAmountUi * p.lastPriceSol, pnlPct: this.posPct(p),
-        pnlUsd: (p.tokenAmountUi * p.lastPriceSol - p.solIn) * this.solUsd,
+        pnlUsd: this.posPnlSol(p) * this.solUsd, tp1Done: !!p.tp1Done,
       })),
       closed: this.closed.slice(-30).reverse().map(p => ({ symbol: p.symbol, pnlPct: p.pnlPct, pnlUsd: p.pnlUsd, reason: p.reason, closedAt: p.closedAt, sig: p.exitSig })),
       target: this.target, intel: this.intel,
       ticker: recentTokens,
       smartWallets: this.mode === 'sim' ? this.provider.wallets.length : config.smartWallets.length,
+      walletScores: scores.list(this.mode === 'sim' ? this.provider.wallets : config.smartWallets),
+      blacklist: blacklist.counts(),
+      cooldownUntil: this.cooldownUntil, lossStreak: this.lossStreak,
       logs: this.logs.slice(-60),
       toast: this.lastToast,
     };
