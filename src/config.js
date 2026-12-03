@@ -13,6 +13,8 @@ export const DEFAULTS = {
   minSmartWallets: 1,
   confluenceWindowSec: 600,
   walletPollSec: 10,
+  useWebsocket: true,
+  wsUrl: '',                         // optional; derived from rpcUrl when empty
 
   startingSol: 2,
   tradeSizeSol: 0.05,
@@ -39,6 +41,7 @@ export const DEFAULTS = {
   maxRugScore: 30,
 
   keepAwake: true,
+  runInBackground: true,
   notifications: true,
 };
 

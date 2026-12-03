@@ -14,6 +14,8 @@ export class WalletWatcher extends EventEmitter {
     this.wallets = wallets;
     this.lastSig = new Map();       // wallet -> newest processed signature
     this.seen = new Set();          // processed signatures
+    this.subs = [];                 // websocket subscription ids
+    this.wsLive = false;
     this.running = false;
     this.rpcLimit = rateLimiter(8, 1000); // stay under public-RPC limits
   }
@@ -25,16 +27,44 @@ export class WalletWatcher extends EventEmitter {
       try {
         await this.rpcLimit();
         const sigs = await this.conn.getSignaturesForAddress(new PublicKey(w), { limit: 1 });
-        if (sigs[0]) this.lastSig.set(w, sigs[0].signature);
+        if (sigs[0]) { this.lastSig.set(w, sigs[0].signature); this.markSeen(sigs[0].signature); }
         this.emit('log', { role: 'SCOUT', msg: `watching ${w.slice(0, 4)}…${w.slice(-4)}` });
       } catch (e) {
         this.emit('log', { role: 'ERROR', msg: `cannot watch ${w}: ${e.message}` });
       }
     }
+    if (config.useWebsocket) this.subscribe();
     this.loop();
   }
 
-  stop() { this.running = false; }
+  /** Real-time stream: one logsSubscribe per wallet. Fires within ~1s of the wallet's transaction. */
+  subscribe() {
+    for (const w of this.wallets) {
+      try {
+        const id = this.conn.onLogs(new PublicKey(w), (logs, ctx) => {
+          if (!this.wsLive) { this.wsLive = true; this.emit('log', { role: 'SCOUT', msg: 'websocket stream live · real-time signals' }); }
+          if (logs.err) return;
+          this.process(w, logs.signature, null, 'ws').catch(e => this.emit('log', { role: 'ERROR', msg: `ws ${w.slice(0, 4)}: ${e.message}` }));
+        }, 'confirmed');
+        this.subs.push(id);
+      } catch (e) {
+        this.emit('log', { role: 'ERROR', msg: `websocket failed for ${w.slice(0, 4)}: ${e.message} · using polling` });
+      }
+    }
+  }
+
+  stop() {
+    this.running = false;
+    for (const id of this.subs) this.conn.removeOnLogsListener(id).catch(() => {});
+    this.subs = [];
+  }
+
+  markSeen(sig) {
+    if (this.seen.has(sig)) return false;
+    this.seen.add(sig);
+    if (this.seen.size > 5000) { const keep = [...this.seen].slice(-2500); this.seen = new Set(keep); }
+    return true;
+  }
 
   async loop() {
     while (this.running) {
@@ -42,7 +72,9 @@ export class WalletWatcher extends EventEmitter {
         if (!this.running) break;
         try { await this.poll(w); } catch (e) { this.emit('log', { role: 'ERROR', msg: `poll ${w.slice(0, 4)}: ${e.message}` }); }
       }
-      await sleep(config.walletPollSec * 1000);
+      // With a live websocket, polling is only a safety net for missed messages.
+      const sec = this.wsLive ? Math.max(30, config.walletPollSec * 3) : config.walletPollSec;
+      await sleep(sec * 1000);
     }
   }
 
@@ -55,15 +87,23 @@ export class WalletWatcher extends EventEmitter {
     if (!sigs.length) return;
     this.lastSig.set(wallet, sigs[0].signature);
     for (const s of sigs.reverse()) {             // oldest first
-      if (s.err || this.seen.has(s.signature)) continue;
-      this.seen.add(s.signature);
-      if (this.seen.size > 5000) this.seen.clear();
+      if (s.err) continue;
+      await this.process(wallet, s.signature, s.blockTime, 'poll');
+    }
+  }
+
+  async process(wallet, sig, blockTime, via) {
+    if (!this.markSeen(sig)) return;
+    let tx = null;
+    for (let i = 0; i < 5 && !tx; i++) {          // a fresh ws signature may not be queryable for a moment
       await this.rpcLimit();
-      const tx = await this.conn.getParsedTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: 'confirmed' });
-      if (!tx || tx.meta?.err) continue;
-      for (const ev of extractSwaps(tx, wallet)) {
-        this.emit('trade', { ...ev, wallet, sig: s.signature, time: (s.blockTime || Date.now() / 1000) * 1000 });
-      }
+      tx = await this.conn.getParsedTransaction(sig, { maxSupportedTransactionVersion: 0, commitment: 'confirmed' });
+      if (!tx) await sleep(600);
+    }
+    if (!tx || tx.meta?.err) return;
+    const bt = (tx.blockTime || blockTime || Date.now() / 1000) * 1000;
+    for (const ev of extractSwaps(tx, wallet)) {
+      this.emit('trade', { ...ev, wallet, sig, time: bt, via, delayMs: Math.max(0, Date.now() - bt) });
     }
   }
 

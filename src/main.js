@@ -3,7 +3,9 @@ import { Connection, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { App as CapApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+const RitService = registerPlugin('RitService');
 import { config, loadSettings, saveSettings, validateConfig, publicConfig, DEFAULTS } from './config.js';
 import * as market from './market.js';
 import { WalletWatcher } from './wallets.js';
@@ -24,7 +26,11 @@ const app = {
 };
 window.RIT = app; // debug handle
 
-const connection = () => (app.conn && app.conn.rpcEndpoint === config.rpcUrl) ? app.conn : (app.conn = new Connection(config.rpcUrl, { commitment: 'confirmed' }));
+const connection = () => {
+  if (app.conn && app.conn.rpcEndpoint === config.rpcUrl && app.connWs === config.wsUrl) return app.conn;
+  app.connWs = config.wsUrl;
+  return (app.conn = new Connection(config.rpcUrl, { commitment: 'confirmed', wsEndpoint: config.wsUrl || undefined }));
+};
 
 // ------------------------------------------------------------------ bot lifecycle
 async function startBot() {
@@ -55,6 +61,7 @@ async function startBot() {
   app.engine = engine; app.watcher = watcher; app.running = true;
   updateRunButton();
   if (config.keepAwake) KeepAwake.keepAwake().catch(() => {});
+  await startBackground();
   await engine.start();
   await watcher.start();
 }
@@ -65,7 +72,29 @@ async function stopBot() {
   app.watcher?.stop?.();
   app.engine = null; app.watcher = null; app.running = false;
   KeepAwake.allowSleep().catch(() => {});
+  clearInterval(app.bgTimer);
+  if (Capacitor.isNativePlatform()) RitService.stop().catch(() => {});
   updateRunButton();
+}
+
+// ------------------------------------------------------------------ background service
+async function startBackground() {
+  if (!Capacitor.isNativePlatform() || !config.runInBackground) return;
+  try {
+    const st = await RitService.status();
+    if (!st.batteryUnrestricted && !localStorage.getItem('rit.askedBattery')) {
+      localStorage.setItem('rit.askedBattery', '1');
+      if (confirm('Allow RIT to run without battery restrictions? Otherwise Android may stop the bot in the background.')) await RitService.requestBatteryExemption();
+    }
+    await RitService.start({ title: `RIT · ${config.mode.toUpperCase()} bot running`, text: 'Watching smart wallets' });
+    clearInterval(app.bgTimer);
+    app.bgTimer = setInterval(() => {
+      const s = app.engine?.snapshot();
+      if (!s) return;
+      const sign = s.pnlUsd >= 0 ? '+' : '-';
+      RitService.update({ title: `RIT · ${s.mode.toUpperCase()} · ${sign}$${Math.abs(s.pnlUsd).toFixed(2)}`, text: `${s.positions.length} open · ${s.stats.closed} closed · win ${s.stats.winRate.toFixed(0)}%` }).catch(() => {});
+    }, 20_000);
+  } catch (e) { toastUI({ msg: 'Background service failed: ' + e.message, kind: 'error' }); }
 }
 
 function updateRunButton() {
