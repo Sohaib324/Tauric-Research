@@ -29,7 +29,7 @@ jobs:
         working-directory: android
         env:
           KS_B64: ${{ secrets.RIT_KEYSTORE_B64 }}
-          KS_PW: ${{ secrets.RIT_KEYSTORE_PASSWORD }}
+          KS_PW: ${{ secrets.RIT_KEYSTORE_PASSWORD || vars.RIT_KEYSTORE_PASSWORD || secrets.RIT_KEYSTORE_PASSWORD_ || secrets.RIT_PASSWORD }}
         run: |
           # tolerate spaces, line breaks and quotes added while pasting
           B64=$(printf '%s' "$KS_B64" | tr -d ' \r\n\t"' )
